@@ -1,6 +1,6 @@
 # Event finance (Tally)
 
-> Separate project from the bill splitter at the repo root. It has its own Python backend and is the one place in this repo that will call the Anthropic API (week 2), so the root `CLAUDE.md` rules don't apply here.
+> Separate project from the bill splitter at the repo root. It has its own Python backend and is the one place in this repo that calls the Anthropic API, so the root `CLAUDE.md` rules don't apply here.
 
 A finance control room for a hackathon. Attendees submit travel receipts, Claude reads them, a deterministic policy engine checks them, statistical checks flag the odd ones, and a controller releases payouts into an append-only double-entry ledger. Built as a portfolio project; all data is a seeded fictional event and no real money moves.
 
@@ -12,8 +12,8 @@ The rule that shapes everything: **the model reads, code decides the money, a hu
 | --- | --- | --- |
 | 1 | FastAPI, schema, seed data with planted problems, policy engine, ledger, tests | Done |
 | 2 | Claude receipt extraction, robust z-score fare anomalies, image pHash duplicates | Done |
-| 3 | Next.js dashboard, claim review, approval queue, ledger drill-down | Next |
-| 4 | Deploy, demo video | |
+| 3 | Next.js dashboard, claim review, approval queue, ledger drill-down | Done |
+| 4 | Deploy, demo video | Next |
 
 ## Scoreboard
 
@@ -35,7 +35,7 @@ Across 31 different random events (12,326 claims), the checks caught 620 of 620 
 ```sh
 cd event-finance/api
 pip install -e ".[dev]"
-python -m tally.seed --reset     # SQLite at ./tally.db; set TALLY_DATABASE_URL for Postgres
+python -m tally.seed --reset --demo-activity 90  # SQLite at ./tally.db; set TALLY_DATABASE_URL for Postgres
 python -m tally.scoreboard
 uvicorn tally.main:app --reload  # http://localhost:8000/docs
 python -m pytest
@@ -49,7 +49,19 @@ python -m tally.extract                 # renders a sample receipt and reads it
 python -m tally.extract my_receipt.jpg  # or read your own
 ```
 
+`--demo-activity 90` approves the 90 earliest clean claims and releases two thirds of them, so the ledger has history. Leave it off for an untouched queue.
+
 Send `X-Role: attendee | organizer | controller` to switch personas. Organizers can approve or reject; only the controller can release. Approving a flagged claim requires a note.
+
+## Run the dashboard
+
+```sh
+cd event-finance/web
+npm install
+npm run dev   # http://localhost:3000, talks to the API at NEXT_PUBLIC_TALLY_API (default http://localhost:8000)
+```
+
+Pages: an overview (budget, spend by category, why claims were flagged, the scoreboard), the claims queue with filters and search, a claim review page (the receipt beside Claude's fields, every check with its reason, approve, reject, release, correct a field), the ledger with per-account drill-down, and receipt upload. The persona switcher in the header sets `X-Role`. Without Claude credentials on the API, uploads return a clear 503 and everything else still works.
 
 ## Design
 

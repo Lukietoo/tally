@@ -121,3 +121,21 @@ def test_upload_rejects_non_image(client):
         assert upload(client, b"not an image").status_code == 422
     finally:
         main.app.dependency_overrides.clear()
+
+
+def test_attendees_list(client):
+    people = client.get("/attendees").json()
+    assert len(people) == 300 and {"id", "name", "origin"} <= set(people[0])
+
+
+def test_upload_without_credentials_is_a_clear_503(client):
+    def no_creds(data, media_type):
+        raise TypeError('"Could not resolve authentication method. Expected one of api_key"')
+
+    main.app.dependency_overrides[main.get_extractor] = lambda: no_creds
+    try:
+        r = upload(client, jpeg_bytes())
+    finally:
+        main.app.dependency_overrides.clear()
+    assert r.status_code == 503
+    assert "ant auth login" in r.json()["detail"]

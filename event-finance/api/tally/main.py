@@ -8,8 +8,10 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Iterator
 
 import json
+import os
 from uuid import uuid4
 
+import anthropic
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -31,7 +33,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Tally API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=os.environ.get("TALLY_WEB_ORIGINS", "http://localhost:3000").split(","),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -201,6 +203,21 @@ def event(db: Db) -> dict:
     }
 
 
+class AttendeeOut(BaseModel):
+    id: int
+    name: str
+    origin: str
+    has_submission: bool
+
+
+@app.get("/attendees", response_model=list[AttendeeOut])
+def list_attendees(db: Db):
+    return [
+        AttendeeOut(id=a.id, name=a.name, origin=a.origin, has_submission=a.has_submission)
+        for a in db.scalars(select(Attendee).order_by(Attendee.name))
+    ]
+
+
 @app.get("/claims", response_model=list[ClaimOut])
 def list_claims(
     db: Db,
@@ -269,6 +286,13 @@ async def upload_receipt(
         result = extractor(data, media_type)
     except extract.ExtractionError as e:
         raise HTTPException(422, str(e))
+    except anthropic.APIError as e:
+        raise HTTPException(502, f"Claude could not read the receipt: {e.__class__.__name__}")
+    except TypeError as e:
+        # The SDK raises TypeError when it finds no credentials at all.
+        if "authentication" not in str(e):
+            raise
+        raise HTTPException(503, "No Claude credentials on the API server. Run `ant auth login` or set ANTHROPIC_API_KEY.")
 
     x = result.fields
     claim = Claim(

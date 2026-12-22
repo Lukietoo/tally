@@ -17,13 +17,14 @@ from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import ledger, receipt_images
 from .db import Base, SessionLocal, engine, init_db
 from .money import USD_PER_UNIT
 from .config import RECEIPT_DIR
-from .models import Attendee, Category, Claim, Event, Receipt, SeedLabel
+from .models import Attendee, ClaimStatus, Category, Claim, Event, Receipt, SeedLabel
 from .policy import CAPS_USD_CENTS, INTERNATIONAL_ORIGINS
 from .receipt_images import ReceiptSpec
 
@@ -253,17 +254,32 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--reset", action="store_true", help="drop and recreate all tables first")
     p.add_argument("--seed", type=int, default=2026)
+    p.add_argument(
+        "--demo-activity",
+        type=int,
+        default=0,
+        metavar="N",
+        help="approve and release the N earliest ready claims, so the ledger has history",
+    )
     args = p.parse_args()
     if args.reset:
         reset()
     else:
         init_db()
-    from .services import run_checks
+    from .services import approve, release, run_checks
 
     with SessionLocal.begin() as s:
         ev = seed(s, args.seed, image_dir=RECEIPT_DIR)
         counts = run_checks(s, ev)
-    print(f"Seeded {ev.name}: {counts}")
+        if args.demo_activity:
+            ready = s.scalars(
+                select(Claim).where(Claim.status == ClaimStatus.ready).order_by(Claim.submitted_at)
+            ).all()
+            for i, c in enumerate(ready[: args.demo_activity]):
+                approve(s, c, "organizer")
+                if i % 3:  # leave every third approval waiting on the controller
+                    release(s, c, "controller", ev)
+    print(f"Seeded {ev.name}: {counts}" + (f", {args.demo_activity} approved (2/3 released)" if args.demo_activity else ""))
 
 
 if __name__ == "__main__":
