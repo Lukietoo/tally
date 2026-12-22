@@ -1,0 +1,141 @@
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+from sqlalchemy import create_engine
+
+from tally import main
+from tally.db import Base
+from tally.seed import seed
+from tally.services import run_checks
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(eng)
+    Local = sessionmaker(bind=eng, expire_on_commit=False)
+    with Local.begin() as s:
+        run_checks(s, seed(s, 2026))
+    monkeypatch.setattr(main, "SessionLocal", Local)
+    monkeypatch.setattr(main, "init_db", lambda: None)  # tables already made above
+    monkeypatch.setattr(main, "RECEIPT_DIR", tmp_path)
+    with TestClient(main.app) as c:
+        yield c
+
+
+def test_full_flow(client):
+    ready = client.get("/claims", params={"status": "ready", "limit": 1}).json()[0]
+    cid = ready["id"]
+    assert client.post(f"/claims/{cid}/approve", json={}, headers={"X-Role": "attendee"}).status_code == 403
+    assert client.post(f"/claims/{cid}/approve", json={}, headers={"X-Role": "organizer"}).json()["status"] == "approved"
+    assert client.post(f"/claims/{cid}/release", headers={"X-Role": "organizer"}).status_code == 403
+    entries = client.post(f"/claims/{cid}/release", headers={"X-Role": "controller"}).json()
+    assert len(entries) == 2
+    assert client.get("/ledger/balances").json()["balanced"] is True
+    assert client.get("/ledger/entries", params={"claim_id": cid}).json()
+    summary = client.get("/dashboard/summary").json()
+    assert summary["spent_cents"] == ready["usd_cents"]
+
+
+def test_flagged_detail_has_reasons(client):
+    flagged = client.get("/claims", params={"status": "flagged", "limit": 1}).json()[0]
+    detail = client.get(f"/claims/{flagged['id']}").json()
+    bad = [c for c in detail["checks"] if not c["passed"]]
+    assert bad and all(c["reason"] for c in bad)
+
+
+def test_scoreboard_endpoint(client):
+    sb = client.get("/scoreboard").json()
+    assert sb["planted"] == 20
+
+
+def fake_extractor(total=4185, conf=0.98, vendor="Lyft"):
+    from tally.extract import ExtractionResult, FieldConfidence, ReceiptExtraction, review_flags
+
+    x = ReceiptExtraction(
+        is_receipt=True, vendor=vendor, receipt_date="2026-10-24", currency="USD", total_minor=total,
+        category="ground", line_items=[],
+        confidence=FieldConfidence(vendor=0.99, receipt_date=0.99, currency=0.99, total_minor=conf, category=0.99),
+    )
+
+    def run(data, media_type):
+        d, review = review_flags(x)
+        return ExtractionResult(fields=x, receipt_date=d, review=review, model="test")
+
+    return run
+
+
+def jpeg_bytes(seed=1):
+    from datetime import date
+
+    from tally.receipt_images import ReceiptSpec, render, to_jpeg
+
+    return to_jpeg(render(ReceiptSpec("Lyft", date(2026, 10, 24), 4185, "USD", "ground"), seed))
+
+
+def upload(client, data, attendee_id=1):
+    return client.post(
+        "/claims/upload",
+        data={"attendee_id": str(attendee_id)},
+        files={"file": ("r.jpg", data, "image/jpeg")},
+        headers={"X-Role": "attendee"},
+    )
+
+
+def test_upload_creates_checked_claim(client):
+    main.app.dependency_overrides[main.get_extractor] = lambda: fake_extractor()
+    try:
+        r = upload(client, jpeg_bytes())
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["status"] == "ready" and body["usd_cents"] == 4185
+        assert body["receipt"]["review"] == {}
+        assert client.get(body["receipt"]["image_url"]).status_code == 200
+        # The same image again, with the total "edited", is caught by the image hash.
+        main.app.dependency_overrides[main.get_extractor] = lambda: fake_extractor(total=5185)
+        again = upload(client, jpeg_bytes(), attendee_id=2).json()
+        assert again["status"] == "flagged" and "duplicate_image" in again["failed_checks"]
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_low_confidence_then_human_fix(client):
+    main.app.dependency_overrides[main.get_extractor] = lambda: fake_extractor(conf=0.5)
+    try:
+        body = upload(client, jpeg_bytes(seed=2)).json()
+        assert "total_minor" in body["receipt"]["review"]
+        cid = body["id"]
+        assert client.patch(f"/claims/{cid}", json={"amount_minor": 4000}, headers={"X-Role": "attendee"}).status_code == 403
+        fixed = client.patch(
+            f"/claims/{cid}", json={"amount_minor": 4000, "note": "read $40.00 on the paper"}, headers={"X-Role": "organizer"}
+        ).json()
+        assert fixed["amount_minor"] == 4000 and "total_minor" not in fixed["receipt"]["review"]
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_upload_rejects_non_image(client):
+    main.app.dependency_overrides[main.get_extractor] = lambda: fake_extractor()
+    try:
+        assert upload(client, b"not an image").status_code == 422
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_attendees_list(client):
+    people = client.get("/attendees").json()
+    assert len(people) == 300 and {"id", "name", "origin"} <= set(people[0])
+
+
+def test_upload_without_credentials_is_a_clear_503(client):
+    def no_creds(data, media_type):
+        raise TypeError('"Could not resolve authentication method. Expected one of api_key"')
+
+    main.app.dependency_overrides[main.get_extractor] = lambda: no_creds
+    try:
+        r = upload(client, jpeg_bytes())
+    finally:
+        main.app.dependency_overrides.clear()
+    assert r.status_code == 503
+    assert "ant auth login" in r.json()["detail"]
