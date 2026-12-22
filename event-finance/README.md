@@ -11,21 +11,24 @@ The rule that shapes everything: **the model reads, code decides the money, a hu
 | Week | Scope | State |
 | --- | --- | --- |
 | 1 | FastAPI, schema, seed data with planted problems, policy engine, ledger, tests | Done |
-| 2 | Claude receipt extraction, robust z-score fare anomalies, image pHash duplicates | Next |
-| 3 | Next.js dashboard, claim review, approval queue, ledger drill-down | |
+| 2 | Claude receipt extraction, robust z-score fare anomalies, image pHash duplicates | Done |
+| 3 | Next.js dashboard, claim review, approval queue, ledger drill-down | Next |
 | 4 | Deploy, demo video | |
 
 ## Scoreboard
 
-The seed plants 20 problems in a 300-person event (403 claims). `python -m tally.scoreboard` measures what the checks catch.
+The seed plants 20 problems in a 300-person event (403 claims, each with a rendered receipt image). `python -m tally.scoreboard` measures what the checks catch.
 
-| Planted | Count | Caught by rules (week 1) |
+| Planted | Count | Caught by |
 | --- | --- | --- |
-| Out-of-window receipts | 5 | 5 (window rule) |
-| Duplicate receipts | 5 | 5 (exact fingerprint) |
-| Inflated fares, blatant | 4 | 4 (cap rule) |
-| Inflated fares, gamed just under the cap | 6 | 0, needs peer comparison (week 2) |
-| **Total** | **20** | **14, 0 false positives** |
+| Out-of-window receipts | 5 | 5, travel-window rule |
+| Inflated fares, blatant (2.4x to 3.2x peers) | 4 | 4, cap rule and fare anomaly |
+| Inflated fares, gamed to sit just under the cap | 6 | 6, fare anomaly only |
+| Duplicate receipts, fields unchanged | 2 | 2, field match and image match |
+| Duplicate receipts, total or date edited | 3 | 3, image match only |
+| **Total** | **20** | **20, 0 false positives** |
+
+Across 31 different random events (12,326 claims), the checks caught 620 of 620 planted problems with 2 false positives, both honest fares about 1.5x their route's median.
 
 ## Run the API
 
@@ -38,12 +41,23 @@ uvicorn tally.main:app --reload  # http://localhost:8000/docs
 python -m pytest
 ```
 
+Receipt reading calls Claude (`claude-opus-5-6` by default, override with `TALLY_CLAUDE_MODEL`). Tests never call the API. For a paid smoke test:
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+python -m tally.extract                 # renders a sample receipt and reads it
+python -m tally.extract my_receipt.jpg  # or read your own
+```
+
 Send `X-Role: attendee | organizer | controller` to switch personas. Organizers can approve or reject; only the controller can release. Approving a flagged claim requires a note.
 
 ## Design
 
 - **Money** is integer cents. FX uses fixed reference rates with banker's rounding (`tally/money.py`).
 - **Policy** (`tally/policy.py`) is pure functions over a frozen claim: currency, category cap (domestic vs international flights), travel window, eligibility, duplicate fingerprint. Each check returns a reason string the UI shows verbatim, and a rule version.
+- **Receipt reading** (`tally/extract.py`): Claude returns a Pydantic-validated `ReceiptExtraction` (structured outputs) with a confidence per field. Code then cross-checks what it can (date parses, currency supported, line items sum to the total), because model confidence is a hint, not a probability. Anything doubtful lands in `review` for a person, who fixes it with `PATCH /claims/{id}`; checks re-run on the corrected values.
+- **Fare anomalies** (`tally/anomaly.py`): modified z-score on log fares. Each origin gets its own median; the spread (MAD) is pooled across origins, because 10 flights from Denver can't estimate a spread alone but how far fares wander from their route's norm is similar everywhere. Median and MAD resist the outliers they're looking for, unlike mean and stdev.
+- **Duplicate images** (`tally/receipt_images.py`): 256-bit perceptual hash, match at 24 bits or fewer. Re-saved copies land within 8 bits; distinct receipts are 58+ apart. pHash doesn't survive rotation or cropping, so a new photo of the same paper would need feature matching; that's out of scope. When two claims have identical fields but different images (roommates with the same hotel bill), the image wins and nothing is flagged.
 - **Ledger** (`tally/ledger.py`) rejects any entry whose debits and credits differ, and a session hook refuses edits or deletes on journal rows. Corrections are reversing entries. Release posts two entries: accrue (expense / payouts payable) and simulated payout (payouts payable / cash).
 - **Tests** include a Hypothesis property test that random valid postings always leave the books balanced.
 

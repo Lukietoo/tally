@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from .money import UnsupportedCurrency, fmt_usd, to_usd_cents
+from .receipt_images import PHASH_MATCH_BITS, hamming
 
 RULE_VERSION = "2026.10-v1"
 
@@ -39,6 +40,7 @@ class ClaimInput:
     receipt_date: date
     amount_minor: int
     currency: str
+    phash: str | None = None  # perceptual hash of the receipt image, if there is one
 
 
 @dataclass(frozen=True)
@@ -74,7 +76,7 @@ class PolicyRun:
 
 
 def fingerprint(c: ClaimInput) -> tuple:
-    """Exact-match key for duplicate receipts. Week 2 adds image pHash on top."""
+    """Exact-match key for duplicate receipts (typed fields). Image matching is rule 6."""
     return (c.vendor.strip().lower(), c.receipt_date, c.amount_minor, c.currency.upper())
 
 
@@ -86,8 +88,17 @@ def cap_for(c: ClaimInput) -> tuple[str, int]:
     return key, CAPS_USD_CENTS[key]
 
 
-def evaluate(c: ClaimInput, window: EventWindow, seen: set[tuple]) -> PolicyRun:
-    """Run every rule on one claim. `seen` holds fingerprints of earlier claims."""
+def evaluate(
+    c: ClaimInput,
+    window: EventWindow,
+    seen: dict[tuple, tuple[int, str | None]],
+    seen_hashes: dict[str, int] | None = None,
+) -> PolicyRun:
+    """Run every rule on one claim, in submission order.
+
+    `seen` maps field fingerprints of earlier claims to (claim id, image hash);
+    `seen_hashes` maps earlier receipt image hashes to claim ids. Both are updated in place.
+    """
     checks: list[CheckResult] = []
 
     # 1. Currency
@@ -127,12 +138,39 @@ def evaluate(c: ClaimInput, window: EventWindow, seen: set[tuple]) -> PolicyRun:
     else:
         checks.append(CheckResult("eligible", False, "No project submission on record for this attendee"))
 
-    # 5. Exact duplicate of an earlier receipt
+    # 5. Same typed fields as an earlier receipt. When both claims have images, the image
+    #    decides: two roommates can have identical hotel bills on different paper.
     fp = fingerprint(c)
-    if fp in seen:
-        checks.append(CheckResult("duplicate", False, "Same vendor, date and amount as an earlier receipt"))
-    else:
+    earlier = seen.get(fp)
+    if earlier is None:
         checks.append(CheckResult("duplicate", True, "No earlier receipt matches"))
-    seen.add(fp)
+        seen[fp] = (c.claim_id, c.phash)
+    else:
+        prev_id, prev_hash = earlier
+        different_paper = bool(c.phash and prev_hash) and hamming(c.phash, prev_hash) > PHASH_MATCH_BITS
+        if different_paper:
+            reason = f"Same vendor, date and amount as claim {prev_id}, but a different receipt image"
+            checks.append(CheckResult("duplicate", True, reason))
+        else:
+            checks.append(CheckResult("duplicate", False, f"Same vendor, date and amount as claim {prev_id}"))
+
+    # 6. Same receipt image as an earlier claim, even if the typed fields were edited
+    if seen_hashes is not None and c.phash:
+        match = next(
+            ((cid, d) for h, cid in seen_hashes.items() if (d := hamming(c.phash, h)) <= PHASH_MATCH_BITS),
+            None,
+        )
+        if match:
+            cid, dist = match
+            checks.append(
+                CheckResult(
+                    "duplicate_image",
+                    False,
+                    f"Receipt image matches claim {cid} ({dist} of 256 hash bits differ)",
+                )
+            )
+        else:
+            checks.append(CheckResult("duplicate_image", True, "Receipt image is unique"))
+        seen_hashes[c.phash] = c.claim_id
 
     return PolicyRun(usd_cents=usd, checks=checks)

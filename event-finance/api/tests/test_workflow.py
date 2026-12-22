@@ -98,7 +98,13 @@ def test_budget_guard(seeded):
         services.release(s, c, "controller", ev)
 
 
-def test_rules_alone_miss_the_cap_gamed_fares(seeded):
-    """Baseline for week 2: the 6 fares gamed under the cap need peer comparison to catch."""
+def test_full_pipeline_catches_every_planted_problem(seeded):
     s, _ = seeded
-    assert score(s)["by_issue"]["inflated_fare"] == {"planted": 10, "caught": 4}
+    sb = score(s)
+    assert sb["caught"] == 20 and sb["false_positives"] == 0
+    # The cap alone catches only the 4 blatant fares; peer comparison catches all 10.
+    assert sb["caught_by_check"]["cap"] == 4
+    assert sb["caught_by_check"]["fare_anomaly"] == 10
+    # Typed-field matching catches 2 duplicates; the image catches the 3 with edited totals too.
+    assert sb["caught_by_check"]["duplicate"] == 2
+    assert sb["caught_by_check"]["duplicate_image"] == 5

@@ -2,7 +2,7 @@
 
 Planted (labelled in seed_labels, read only by the scoreboard):
   10 inflated_fare   4 blatant (2.4x to 3.2x peers), 6 gamed to sit just under the cap
-   5 duplicate       an existing receipt submitted again later
+   5 duplicate       a receipt image sent again later (3 with the typed total or date edited)
    5 out_of_window   receipt dated 30 to 60 days before the event
 
 Run:  python -m tally.seed --reset
@@ -14,12 +14,18 @@ import argparse
 import random
 from datetime import date, datetime, time, timedelta, timezone
 
+from functools import lru_cache
+from pathlib import Path
+
 from sqlalchemy.orm import Session
 
-from . import ledger
+from . import ledger, receipt_images
 from .db import Base, SessionLocal, engine, init_db
 from .money import USD_PER_UNIT
-from .models import Attendee, Category, Claim, Event, SeedLabel
+from .config import RECEIPT_DIR
+from .models import Attendee, Category, Claim, Event, Receipt, SeedLabel
+from .policy import CAPS_USD_CENTS, INTERNATIONAL_ORIGINS
+from .receipt_images import ReceiptSpec
 
 EVENT_START = date(2026, 10, 23)
 EVENT_END = date(2026, 10, 25)
@@ -77,7 +83,7 @@ def reset(eng=engine) -> None:
     init_db(eng)
 
 
-def seed(session: Session, rng_seed: int = 2026) -> Event:
+def seed(session: Session, rng_seed: int = 2026, image_dir: Path | None = None) -> Event:
     rng = random.Random(rng_seed)
     ev = Event(
         name="Northside Hacks 2026",
@@ -132,7 +138,10 @@ def seed(session: Session, rng_seed: int = 2026) -> Event:
     for a in attendees:
         _, fare, cur = ORIGINS[a.origin]
         if a.origin != "LOCAL":
-            usd = fare * rng.lognormvariate(0, 0.12)
+            # Honest attendees book within policy: natural fares stay under 90% of the cap.
+            cap_key = "flight_international" if a.origin in INTERNATIONAL_ORIGINS else "flight_domestic"
+            cap_dollars = CAPS_USD_CENTS[cap_key] / 100
+            usd = min(fare * rng.lognormvariate(0, 0.12), 0.9 * cap_dollars)
             vendor = INTL_AIRLINES.get(cur) or rng.choice(AIRLINES)
             add(a, Category.flight, vendor, EVENT_START - timedelta(days=rng.randint(3, 12)), _to_minor(usd, cur), cur, after())
             if cur in ("GBP", "INR") or rng.random() < 0.08:
@@ -148,7 +157,7 @@ def seed(session: Session, rng_seed: int = 2026) -> Event:
     labels: dict[int, str] = {}  # index into `claims` -> issue
 
     # 10 inflated fares. 4 are blatant (2.4x to 3.2x, the cap catches them); 6 are gamed to sit
-    # just under the cap while still ~2x the peer fare, so only peer comparison can catch them.
+    # just under the cap while still 1.9x+ the peer fare, so only peer comparison catches them.
     from .policy import ClaimInput, cap_for
 
     flights = [i for i, c in enumerate(claims) if c.category == Category.flight]
@@ -159,7 +168,7 @@ def seed(session: Session, rng_seed: int = 2026) -> Event:
         ci = ClaimInput(0, a.id, a.origin, True, "flight", "", EVENT_START, 0, "USD")
         return cap_for(ci)[1]
 
-    gameable = [i for i in flights if cap_usd(i) / 100 >= 1.8 * ORIGINS[att_by_id[claims[i].attendee_id].origin][1]]
+    gameable = [i for i in flights if cap_usd(i) / 100 >= 2.2 * ORIGINS[att_by_id[claims[i].attendee_id].origin][1]]
     for i in rng.sample(gameable, 6):
         cur = claims[i].currency
         claims[i].amount_minor = _to_minor(cap_usd(i) / 100 * rng.uniform(0.85, 0.97), cur)
@@ -174,28 +183,70 @@ def seed(session: Session, rng_seed: int = 2026) -> Event:
         claims[i].receipt_date = EVENT_START - timedelta(days=rng.randint(30, 60))
         labels[i] = "out_of_window"
 
-    # 5 duplicates of clean receipts, resubmitted 1 to 5 days later (3 by someone else).
+    # 5 duplicates: the same receipt image sent again 1 to 5 days later (3 by someone else).
+    # 2 keep the typed fields identical; 3 have the total or date edited, so only the image
+    # match can catch them.
     clean = [i for i in range(len(claims)) if i not in labels]
+    image_source: dict[int, int] = {}  # claim index -> index whose receipt image it reuses
     for n, i in enumerate(rng.sample(clean, 5)):
         src = claims[i]
         who = src.attendee_id if n < 2 else rng.choice([a for a in attendees if a.id != src.attendee_id]).id
+        amount, rdate = src.amount_minor, src.receipt_date
+        if n >= 2:
+            if rng.random() < 0.6:
+                amount += rng.randint(300, 1500)
+            else:
+                rdate += timedelta(days=1)
         dup = Claim(
             attendee_id=who,
             category=src.category,
             vendor=src.vendor,
-            receipt_date=src.receipt_date,
-            amount_minor=src.amount_minor,
+            receipt_date=rdate,
+            amount_minor=amount,
             currency=src.currency,
             submitted_at=src.submitted_at + timedelta(days=rng.randint(1, 5)),
         )
         claims.append(dup)
         labels[len(claims) - 1] = "duplicate"
+        image_source[len(claims) - 1] = i
 
     session.add_all(claims)
     session.flush()
     session.add_all(SeedLabel(claim_id=claims[i].id, issue=issue) for i, issue in labels.items())
+
+    # Receipt images: rendered from what the receipt says, duplicates as resubmitted copies.
+    if image_dir is not None:
+        image_dir.mkdir(parents=True, exist_ok=True)
+    for i, c in enumerate(claims):
+        src_i = image_source.get(i, i)
+        src = claims[src_i]
+        spec = ReceiptSpec(src.vendor, src.receipt_date, src.amount_minor, src.currency, src.category.value)
+        copy_seed = rng_seed * 100_000 + i if i in image_source else None
+        filename = None
+        if image_dir is not None:
+            img = receipt_images.render(spec, rng_seed * 100_000 + src_i)
+            if copy_seed is not None:
+                img = receipt_images.resubmitted_copy(img, copy_seed)
+            filename = f"{c.id}.jpg"
+            (image_dir / filename).write_bytes(receipt_images.to_jpeg(img))
+        session.add(
+            Receipt(
+                claim_id=c.id,
+                image_url=filename,
+                phash=_cached_phash(spec, rng_seed * 100_000 + src_i, copy_seed),
+            )
+        )
     session.flush()
     return ev
+
+
+@lru_cache(maxsize=4096)
+def _cached_phash(spec: ReceiptSpec, render_seed: int, copy_seed: int | None) -> str:
+    """Rendering is the slow part of seeding; tests reseed the same event many times."""
+    img = receipt_images.render(spec, render_seed)
+    if copy_seed is not None:
+        img = receipt_images.resubmitted_copy(img, copy_seed)
+    return receipt_images.phash(img)
 
 
 def main() -> None:
@@ -210,7 +261,7 @@ def main() -> None:
     from .services import run_checks
 
     with SessionLocal.begin() as s:
-        ev = seed(s, args.seed)
+        ev = seed(s, args.seed, image_dir=RECEIPT_DIR)
         counts = run_checks(s, ev)
     print(f"Seeded {ev.name}: {counts}")
 

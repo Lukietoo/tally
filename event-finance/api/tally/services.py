@@ -6,7 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import ledger
-from .models import Check, Claim, ClaimStatus, Event
+from .anomaly import FareObs, fare_checks
+from .models import Category, Check, Claim, ClaimStatus, Event
 from .policy import ClaimInput, EventWindow, evaluate
 
 ROLES = {"attendee", "organizer", "controller"}
@@ -34,26 +35,43 @@ def to_input(c: Claim) -> ClaimInput:
         receipt_date=c.receipt_date,
         amount_minor=c.amount_minor,
         currency=c.currency,
+        phash=c.receipt.phash if c.receipt else None,
     )
 
 
 def run_checks(session: Session, event: Event) -> dict[str, int]:
-    """Re-run policy on every undecided claim, oldest submission first."""
+    """Re-run policy and anomaly checks on every undecided claim, oldest submission first.
+
+    Decided claims (approved, rejected, released) keep their recorded checks, but still
+    count as earlier receipts and as fare peers.
+    """
     window = EventWindow(event.starts_on, event.ends_on)
     claims = session.scalars(select(Claim).order_by(Claim.submitted_at, Claim.id)).all()
-    seen: set[tuple] = set()
+    seen: dict[tuple, tuple[int, str | None]] = {}
+    seen_hashes: dict[str, int] = {}
+    runs = {c.id: evaluate(to_input(c), window, seen, seen_hashes) for c in claims}
+
+    fares = [
+        FareObs(c.id, c.attendee.origin, runs[c.id].usd_cents)
+        for c in claims
+        if c.category == Category.flight and runs[c.id].usd_cents
+    ]
+    fare_results = fare_checks(fares)
+
     counts = {"ready": 0, "flagged": 0, "skipped": 0}
     for c in claims:
-        run = evaluate(to_input(c), window, seen)
         if c.status not in (ClaimStatus.submitted, ClaimStatus.ready, ClaimStatus.flagged):
-            counts["skipped"] += 1  # decided claims keep their recorded checks
+            counts["skipped"] += 1
             continue
+        results = list(runs[c.id].checks)
+        if c.id in fare_results:
+            results.append(fare_results[c.id])
         c.checks.clear()
         c.checks.extend(
-            Check(kind=r.kind, passed=r.passed, reason=r.reason, rule_version=r.rule_version) for r in run.checks
+            Check(kind=r.kind, passed=r.passed, reason=r.reason, rule_version=r.rule_version) for r in results
         )
-        c.usd_cents = run.usd_cents
-        c.status = ClaimStatus.ready if run.passed else ClaimStatus.flagged
+        c.usd_cents = runs[c.id].usd_cents
+        c.status = ClaimStatus.ready if all(r.passed for r in results) else ClaimStatus.flagged
         counts[c.status.value] += 1
     session.flush()
     return counts

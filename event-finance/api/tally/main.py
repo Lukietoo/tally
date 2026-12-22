@@ -7,15 +7,20 @@ from datetime import date, datetime
 from contextlib import asynccontextmanager
 from typing import Annotated, Iterator
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+import json
+from uuid import uuid4
+
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from . import ledger, scoreboard, services
+from . import extract, ledger, receipt_images, scoreboard, services
+from .config import RECEIPT_DIR
 from .db import SessionLocal, init_db
-from .models import Check, Claim, ClaimStatus, Event, JournalEntry
+from .models import Attendee, Category, Check, Claim, ClaimStatus, Event, JournalEntry, Receipt
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -78,10 +83,27 @@ class ClaimOut(BaseModel):
     failed_checks: list[str]
 
 
+class ReceiptOut(BaseModel):
+    image_url: str | None
+    extracted: dict | None
+    confidence: dict | None
+    review: dict[str, str]
+
+
 class ClaimDetail(ClaimOut):
     checks: list[CheckOut]
     decided_by: str | None
     decision_note: str | None
+    receipt: ReceiptOut | None
+
+
+class FieldEdit(BaseModel):
+    vendor: str | None = None
+    receipt_date: date | None = None
+    amount_minor: int | None = None
+    currency: str | None = None
+    category: Category | None = None
+    note: str | None = None
 
 
 class Decision(BaseModel):
@@ -127,6 +149,20 @@ def claim_out(c: Claim, detail: bool = False) -> ClaimOut | ClaimDetail:
         checks=[CheckOut(kind=k.kind, passed=k.passed, reason=k.reason, rule_version=k.rule_version) for k in c.checks],
         decided_by=c.decided_by,
         decision_note=c.decision_note,
+        receipt=receipt_out(c),
+    )
+
+
+def receipt_out(c: Claim) -> ReceiptOut | None:
+    r = c.receipt
+    if r is None:
+        return None
+    meta = json.loads(r.confidence_json) if r.confidence_json else {}
+    return ReceiptOut(
+        image_url=f"/claims/{c.id}/receipt" if r.image_url else None,
+        extracted=json.loads(r.extracted_json) if r.extracted_json else None,
+        confidence=meta.get("confidence"),
+        review=meta.get("review", {}),
     )
 
 
@@ -200,6 +236,105 @@ def reject_claim(claim_id: int, body: Decision, db: Db, role: Role):
 def release_claim(claim_id: int, db: Db, role: Role):
     entries = act(services.release, db, load_claim(db, claim_id), role, get_event(db))
     return [entry_out(e) for e in entries]
+
+
+def get_extractor():
+    """Swapped out in tests so they never call the paid API."""
+    return extract.extract_receipt
+
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+@app.post("/claims/upload", response_model=ClaimDetail)
+async def upload_receipt(
+    db: Db,
+    role: Role,
+    attendee_id: Annotated[int, Form()],
+    file: Annotated[UploadFile, File()],
+    extractor=Depends(get_extractor),
+):
+    """Receipt photo in, checked claim out. Claude reads it; the policy engine judges it."""
+    if db.get(Attendee, attendee_id) is None:
+        raise HTTPException(404, "attendee not found")
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "receipt image over 10 MB")
+    media_type = file.content_type or ""
+    try:  # decode first: a broken file should fail before we pay for an API call
+        image_hash = receipt_images.phash_bytes(data)
+    except Exception:  # noqa: BLE001  (Pillow raises several types on bad images)
+        raise HTTPException(422, "could not decode the image")
+    try:
+        result = extractor(data, media_type)
+    except extract.ExtractionError as e:
+        raise HTTPException(422, str(e))
+
+    x = result.fields
+    claim = Claim(
+        attendee_id=attendee_id,
+        category=Category(x.category),
+        vendor=x.vendor,
+        receipt_date=result.receipt_date or date.today(),
+        amount_minor=x.total_minor,
+        currency=x.currency,
+    )
+    db.add(claim)
+    db.flush()
+    RECEIPT_DIR.mkdir(parents=True, exist_ok=True)
+    ext = {"image/png": "png", "image/webp": "webp", "image/gif": "gif"}.get(media_type, "jpg")
+    filename = f"{claim.id}-{uuid4().hex[:8]}.{ext}"
+    (RECEIPT_DIR / filename).write_bytes(data)
+    review = dict(result.review)
+    if result.receipt_date is None:
+        review["receipt_date"] = review.get("receipt_date", "Unreadable date; set to today until fixed")
+    db.add(
+        Receipt(
+            claim_id=claim.id,
+            image_url=filename,
+            phash=image_hash,
+            extracted_json=x.model_dump_json(),
+            confidence_json=json.dumps({"confidence": x.confidence.model_dump(), "review": review, "model": result.model}),
+        )
+    )
+    db.flush()
+    services.run_checks(db, get_event(db))
+    db.refresh(claim)
+    return claim_out(claim, detail=True)
+
+
+@app.get("/claims/{claim_id}/receipt")
+def receipt_image(claim_id: int, db: Db):
+    c = load_claim(db, claim_id)
+    if c.receipt is None or not c.receipt.image_url:
+        raise HTTPException(404, "no receipt image")
+    path = (RECEIPT_DIR / c.receipt.image_url).resolve()
+    if RECEIPT_DIR.resolve() not in path.parents or not path.exists():
+        raise HTTPException(404, "receipt image missing")
+    return FileResponse(path)
+
+
+@app.patch("/claims/{claim_id}", response_model=ClaimDetail)
+def edit_claim(claim_id: int, body: FieldEdit, db: Db, role: Role):
+    """A person corrects fields Claude misread; checks re-run on the corrected values."""
+    if role not in services.CAN_DECIDE:
+        raise HTTPException(403, "only staff can correct claim fields")
+    c = load_claim(db, claim_id)
+    if c.status not in (ClaimStatus.submitted, ClaimStatus.ready, ClaimStatus.flagged):
+        raise HTTPException(409, f"claim is {c.status.value}; decided claims can't be edited")
+    changes = body.model_dump(exclude_unset=True, exclude={"note"})
+    for k, v in changes.items():
+        setattr(c, k, v.upper() if k == "currency" and v else v)
+    if c.receipt and c.receipt.confidence_json and changes:
+        meta = json.loads(c.receipt.confidence_json)
+        for k in changes:
+            meta.get("review", {}).pop("total_minor" if k == "amount_minor" else k, None)
+        meta.setdefault("corrections", []).append({"by": role, "fields": sorted(changes), "note": body.note})
+        c.receipt.confidence_json = json.dumps(meta)
+    db.flush()
+    services.run_checks(db, get_event(db))
+    db.refresh(c)
+    return claim_out(c, detail=True)
 
 
 @app.post("/checks/run")
