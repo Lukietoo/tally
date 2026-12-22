@@ -184,7 +184,7 @@ export function ClaimReview({ id }: { id: number }) {
                 </div>
                 {!staff && <p className="text-xs text-ink-3">Switch to Organizer or Controller in the header to decide.</p>}
                 {c.status === "approved" && role !== "controller" && (
-                  <p className="text-xs text-ink-3">Only the controller can release money. Organizers and the agent can approve, never pay.</p>
+                  <p className="text-xs text-ink-3">Only the controller can release money. Organizers can approve, never pay.</p>
                 )}
               </div>
             )}

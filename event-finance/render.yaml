@@ -1,0 +1,14 @@
+# Render Blueprint for the API. Blueprint path: event-finance/render.yaml
+services:
+  - type: web
+    name: tally-event-api
+    runtime: docker
+    plan: free
+    rootDir: event-finance/api
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: TALLY_WEB_ORIGINS # the dashboard's URL, e.g. https://tally-events.vercel.app
+        sync: false

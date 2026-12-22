@@ -40,7 +40,7 @@ export default function LedgerPage() {
         <Card title="Account balances" subtitle="Click an account to see its entries">
           <ul className="flex flex-col">
             {accounts.map(([acct, net]) => {
-              const shownNet = debitNormal(acct) ? net : -net;
+              const shownNet = debitNormal(acct) ? net : 0 - net; // 0 - 0, not -0
               return (
                 <li key={acct}>
                   <button

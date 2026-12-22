@@ -6,6 +6,8 @@ A finance control room for a hackathon. Attendees submit travel receipts, Claude
 
 The rule that shapes everything: **the model reads, code decides the money, a human releases it.**
 
+[Watch the 52-second demo](demo/tally-demo.mp4)
+
 ## Status
 
 | Week | Scope | State |
@@ -13,7 +15,7 @@ The rule that shapes everything: **the model reads, code decides the money, a hu
 | 1 | FastAPI, schema, seed data with planted problems, policy engine, ledger, tests | Done |
 | 2 | Claude receipt extraction, robust z-score fare anomalies, image pHash duplicates | Done |
 | 3 | Next.js dashboard, claim review, approval queue, ledger drill-down | Done |
-| 4 | Deploy, demo video | Next |
+| 4 | Demo video, deploy config | Done, not deployed yet |
 
 ## Scoreboard
 
@@ -62,6 +64,18 @@ npm run dev   # http://localhost:3000, talks to the API at NEXT_PUBLIC_TALLY_API
 ```
 
 Pages: an overview (budget, spend by category, why claims were flagged, the scoreboard), the claims queue with filters and search, a claim review page (the receipt beside Claude's fields, every check with its reason, approve, reject, release, correct a field), the ledger with per-account drill-down, and receipt upload. The persona switcher in the header sets `X-Role`. Without Claude credentials on the API, uploads return a clear 503 and everything else still works.
+
+## Deploy
+
+1. **API on Render:** New > Blueprint, pick this repo, set the Blueprint path to `event-finance/render.yaml`. The Docker image has the demo event baked in, so visitors' changes vanish when the container restarts. Give `TALLY_WEB_ORIGINS` a placeholder for now.
+2. **Dashboard on Vercel:** import this repo as a new project with root directory `event-finance/web`, and set `NEXT_PUBLIC_TALLY_API` to the Render URL.
+3. Set `TALLY_WEB_ORIGINS` on Render to the Vercel URL, with no trailing slash.
+
+Leave Claude credentials off the public API. Personas are a demo switch, not real auth, so anyone could upload receipts on your bill.
+
+## Record the demo
+
+With a freshly seeded API and `npm run build && npm start` in `web/`, run `node demo/record.js out.mp4` (needs Playwright and ffmpeg).
 
 ## Design
 
