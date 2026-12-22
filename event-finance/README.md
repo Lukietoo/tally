@@ -6,7 +6,7 @@ A finance control room for a hackathon. Attendees submit travel receipts, Claude
 
 The rule that shapes everything: **the model reads, code decides the money, a human releases it.**
 
-[Watch the 52-second demo](demo/tally-demo.mp4)
+[![403 receipts, 20 are bad: watch the 31-second demo](demo/poster.jpg)](demo/tally-demo.mp4)
 
 ## Status
 
@@ -75,7 +75,7 @@ Leave Claude credentials off the public API. Personas are a demo switch, not rea
 
 ## Record the demo
 
-With a freshly seeded API and `npm run build && npm start` in `web/`, run `node demo/record.js out.mp4` (needs Playwright and ffmpeg).
+With a freshly seeded API and `npm run build && npm start` in `web/`, run `node demo/record.js out.mp4` (needs Playwright and ffmpeg). `node demo/record.js --stills dir` renders just the opening as images.
 
 ## Design
 
