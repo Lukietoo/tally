@@ -6,7 +6,7 @@ A finance control room for a hackathon. Attendees submit travel receipts, Claude
 
 The rule that shapes everything: **the model reads, code decides the money, a human releases it.**
 
-[![403 receipts, 20 are bad: watch the 31-second demo](demo/poster.jpg)](demo/tally-demo.mp4)
+[![403 receipts, 20 are bad: watch the 28-second demo](demo/poster.jpg)](demo/tally-demo.mp4)
 
 ## Status
 
@@ -30,7 +30,7 @@ The seed plants 20 problems in a 300-person event (403 claims, each with a rende
 | Duplicate receipts, total or date edited | 3 | 3, image match only |
 | **Total** | **20** | **20, 0 false positives** |
 
-Across 31 different random events (12,326 claims), the checks caught 620 of 620 planted problems with 2 false positives, both honest fares about 1.5x their route's median.
+Across 31 different random events (12,306 claims), the checks caught 620 of 620 planted problems with 2 false positives, both honest fares about 1.5x their route's median.
 
 ## Run the API
 
@@ -75,7 +75,7 @@ Leave Claude credentials off the public API. Personas are a demo switch, not rea
 
 ## Record the demo
 
-With a freshly seeded API and `npm run build && npm start` in `web/`, run `node demo/record.js out.mp4` (needs Playwright and ffmpeg). `node demo/record.js --stills dir` renders just the opening as images.
+Seed with `--papers ../demo/papers` so the opening can use the receipt cut-outs. Then, with the API and `npm run build && npm start` in `web/`, run `node demo/record.js out.mp4` (needs Playwright and ffmpeg). `node demo/record.js --stills dir` renders just the opening as images.
 
 ## Design
 
@@ -83,7 +83,7 @@ With a freshly seeded API and `npm run build && npm start` in `web/`, run `node 
 - **Policy** (`tally/policy.py`) is pure functions over a frozen claim: currency, category cap (domestic vs international flights), travel window, eligibility, duplicate fingerprint. Each check returns a reason string the UI shows verbatim, and a rule version.
 - **Receipt reading** (`tally/extract.py`): Claude returns a Pydantic-validated `ReceiptExtraction` (structured outputs) with a confidence per field. Code then cross-checks what it can (date parses, currency supported, line items sum to the total), because model confidence is a hint, not a probability. Anything doubtful lands in `review` for a person, who fixes it with `PATCH /claims/{id}`; checks re-run on the corrected values.
 - **Fare anomalies** (`tally/anomaly.py`): modified z-score on log fares. Each origin gets its own median; the spread (MAD) is pooled across origins, because 10 flights from Denver can't estimate a spread alone but how far fares wander from their route's norm is similar everywhere. Median and MAD resist the outliers they're looking for, unlike mean and stdev.
-- **Duplicate images** (`tally/receipt_images.py`): 256-bit perceptual hash, match at 24 bits or fewer. Re-saved copies land within 8 bits; distinct receipts are 58+ apart. pHash doesn't survive rotation or cropping, so a new photo of the same paper would need feature matching; that's out of scope. When two claims have identical fields but different images (roommates with the same hotel bill), the image wins and nothing is flagged.
+- **Duplicate images** (`tally/receipt_images.py`): 256-bit perceptual hash, match at 14 bits or fewer. Re-saved copies land within a few bits; the closest distinct receipts are 24 apart. pHash doesn't survive rotation or cropping, so a new photo of the same paper would need feature matching; that's out of scope. When two claims have identical fields but different images (roommates with the same hotel bill), the image wins and nothing is flagged.
 - **Ledger** (`tally/ledger.py`) rejects any entry whose debits and credits differ, and a session hook refuses edits or deletes on journal rows. Corrections are reversing entries. Release posts two entries: accrue (expense / payouts payable) and simulated payout (payouts payable / cash).
 - **Tests** include a Hypothesis property test that random valid postings always leave the books balanced.
 

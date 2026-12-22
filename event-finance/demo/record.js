@@ -2,7 +2,8 @@
 // drives it and pipes one JPEG per frame to ffmpeg. Animation is stepped per frame, not by the
 // wall clock, so playback is smooth however slow the machine is.
 //
-//   python -m tally.seed --reset --demo-activity 90   (then start the API and `next start`)
+//   python -m tally.seed --reset --demo-activity 90 --papers ../demo/papers
+//   (then start the API and `next start`)
 //   node record.js out.mp4
 //   node record.js --stills dir      only the opening, as a few JPEGs, for checking the design
 //
@@ -17,6 +18,7 @@ const STILLS = process.argv[2] === "--stills" ? process.argv[3] : null;
 const OUT = STILLS ? null : process.argv[2] || "tally-demo.mp4";
 const WEB = process.env.TALLY_WEB || "http://localhost:3000";
 const API = process.env.TALLY_API || "http://localhost:8000";
+const PAPERS = process.env.TALLY_PAPERS || path.join(__dirname, "papers");
 const FPS = 30;
 const inOut = (t) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
 const out = (t) => 1 - (1 - t) ** 3;
@@ -35,8 +37,9 @@ const secs = (s) => Math.max(1, DRY ? 1 : Math.round(s * FPS));
     const file = path.join(__dirname, new URL(route.request().url()).pathname.replace("/__demo/", ""));
     return route.fulfill({ path: file });
   });
+  await page.route("**/__papers/*.png", (route) => route.fulfill({ path: path.join(PAPERS, path.basename(new URL(route.request().url()).pathname)) }));
   await page.goto(`${WEB}/__demo/stage.html`);
-  await page.evaluate(async (c) => { window.buildWall(c); await document.fonts.load("600 20px Geist"); await document.fonts.load("500 10px Plex"); await document.fonts.load("600 10px Plex"); }, claims);
+  await page.evaluate(async (c) => { await window.buildWall(c); await document.fonts.load("600 20px Geist"); }, claims);
   await page.evaluate((u) => { document.getElementById("app").src = u; }, `${WEB}/`);
   const app = page.frameLocator("#app");
   await app.getByText("Detection scoreboard").waitFor();
@@ -52,7 +55,7 @@ const secs = (s) => Math.max(1, DRY ? 1 : Math.round(s * FPS));
   const s = {
     wall: { on: 1, z: 0, rx: 0, rz: 0, x: 0, y: 0 }, scan: 0, shade: 1, h1: 1, h2: 0, lift: 0,
     win: { on: 0, y: 1100, rx: 40, scale: 0.9 }, cam: { x: 640, y: 360, z: 1 },
-    caption: "", capOn: 0, x: 1250, y: 700, press: 0, curOn: 0, end: 0,
+    caption: "", capOn: 0, x: 1250, y: 700, press: 0, curOn: 0,
   };
   const shot = async () => {
     await page.evaluate((v) => window.setStage(v), s);
@@ -74,7 +77,7 @@ const secs = (s) => Math.max(1, DRY ? 1 : Math.round(s * FPS));
   const OPEN = 5.4;
   const opening = (t) => {
     const pull = inOut(clamp(t / 2.9)) * 0.88 + clamp(t / OPEN) * 0.12;
-    s.wall = { on: 1, z: mix(350, -3750, pull), rx: mix(48, 24, pull), rz: mix(-24, -9, pull), x: mix(260, 40, pull), y: mix(-60, -260, pull) };
+    s.wall = { on: 1, z: mix(820, -3750, pull), rx: mix(48, 24, pull), rz: mix(-24, -9, pull), x: mix(120, 40, pull), y: mix(-40, -260, pull) };
     s.scan = clamp((t - 0.6) / 1.5);
     s.lift = inOut(clamp((t - 0.9) / 0.5));
     s.h2 = clamp((t - 1.2) / 0.35);
@@ -131,7 +134,7 @@ const secs = (s) => Math.max(1, DRY ? 1 : Math.round(s * FPS));
 
   // The wall stands still while the app is up: swap it for a picture of itself, which draws faster.
   const pose = structuredClone(s);
-  s.win.on = 0;
+  s.win = { ...s.win, on: 0 };
   const still = (await shot()).toString("base64");
   await page.evaluate((b) => { document.getElementById("bg").style.background = `url(data:image/jpeg;base64,${b})`; }, still);
   Object.assign(s, pose, { wall: { ...pose.wall, on: 0 }, shade: 0 });
@@ -180,22 +183,7 @@ const secs = (s) => Math.max(1, DRY ? 1 : Math.round(s * FPS));
   await frame.evaluate(() => window.scrollTo(0, 0));
   await caption("Every payment lands in a ledger <em>that has to balance.</em>");
   await zoom({ x: 900, y: 200, z: 1.35 });
-  await hold(1.6);
-  await wide(0.4);
-
-  // The window drops away and the wall of receipts returns
-  await caption("");
-  await page.evaluate(() => { document.getElementById("bg").style.background = ""; });
-  s.shade = pose.shade;
-  await animate(1.0, (t) => {
-    s.curOn = 1 - clamp(t * 3);
-    s.win = { on: 1, y: mix(0, 1100, t), rx: mix(0, 40, t), scale: mix(1, 0.88, t) };
-    s.wall.on = mix(0.3, 1, t);
-    s.end = clamp((t - 0.55) / 0.45);
-  });
-  s.win.on = 0;
-  const w = { ...s.wall };
-  await animate(2.8, (t) => { s.wall.z = w.z + 260 * t; }, (t) => t);
+  await hold(2.4);
 
   ff.stdin.end();
   await once(ff, "close");

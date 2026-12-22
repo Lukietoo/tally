@@ -11,6 +11,7 @@ dependencies = [
   "anthropic>=2.23",
   "pillow>=10.1",
   "imagehash>=4.3",
+  "numpy>=1.26",
   "python-multipart>=0.0.9",
 ]
 
@@ -26,3 +27,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["tally"]
+
+[tool.setuptools.package-data]
+tally = ["fonts/*"]
