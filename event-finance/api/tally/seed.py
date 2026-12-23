@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import argparse
 import random
+from concurrent.futures import ProcessPoolExecutor
 from datetime import date, datetime, time, timedelta, timezone
-
-from functools import lru_cache
+from multiprocessing import get_context
 from pathlib import Path
 
 from sqlalchemy import select
@@ -84,7 +84,7 @@ def reset(eng=engine) -> None:
     init_db(eng)
 
 
-def seed(session: Session, rng_seed: int = 2026, image_dir: Path | None = None) -> Event:
+def seed(session: Session, rng_seed: int = 2026, image_dir: Path | None = None, paper_dir: Path | None = None) -> Event:
     rng = random.Random(rng_seed)
     ev = Event(
         name="Northside Hacks 2026",
@@ -216,38 +216,49 @@ def seed(session: Session, rng_seed: int = 2026, image_dir: Path | None = None) 
     session.add_all(SeedLabel(claim_id=claims[i].id, issue=issue) for i, issue in labels.items())
 
     # Receipt images: rendered from what the receipt says, duplicates as resubmitted copies.
-    if image_dir is not None:
-        image_dir.mkdir(parents=True, exist_ok=True)
-    for i, c in enumerate(claims):
+    jobs: list[ImageJob] = []
+    for i in range(len(claims)):
         src_i = image_source.get(i, i)
         src = claims[src_i]
         spec = ReceiptSpec(src.vendor, src.receipt_date, src.amount_minor, src.currency, src.category.value)
         copy_seed = rng_seed * 100_000 + i if i in image_source else None
+        jobs.append((spec, rng_seed * 100_000 + src_i, copy_seed))
+    if paper_dir is not None:
+        paper_dir.mkdir(parents=True, exist_ok=True)
+        for c, (spec, render_seed, _) in zip(claims, jobs):
+            receipt_images.paper(spec, render_seed).save(paper_dir / f"{c.id}.png", compress_level=1)
+    if image_dir is not None:
+        image_dir.mkdir(parents=True, exist_ok=True)
+    for c, (image_hash, jpeg) in zip(claims, _draw_all(jobs)):
         filename = None
         if image_dir is not None:
-            img = receipt_images.render(spec, rng_seed * 100_000 + src_i)
-            if copy_seed is not None:
-                img = receipt_images.resubmitted_copy(img, copy_seed)
             filename = f"{c.id}.jpg"
-            (image_dir / filename).write_bytes(receipt_images.to_jpeg(img))
-        session.add(
-            Receipt(
-                claim_id=c.id,
-                image_url=filename,
-                phash=_cached_phash(spec, rng_seed * 100_000 + src_i, copy_seed),
-            )
-        )
+            (image_dir / filename).write_bytes(jpeg)
+        session.add(Receipt(claim_id=c.id, image_url=filename, phash=image_hash))
     session.flush()
     return ev
 
 
-@lru_cache(maxsize=4096)
-def _cached_phash(spec: ReceiptSpec, render_seed: int, copy_seed: int | None) -> str:
-    """Rendering is the slow part of seeding; tests reseed the same event many times."""
+ImageJob = tuple[ReceiptSpec, int, int | None]  # what it says, render seed, copy seed if resubmitted
+_drawn: dict[ImageJob, tuple[str, bytes]] = {}
+
+
+def _draw(job: ImageJob) -> tuple[str, bytes]:
+    spec, render_seed, copy_seed = job
     img = receipt_images.render(spec, render_seed)
     if copy_seed is not None:
         img = receipt_images.resubmitted_copy(img, copy_seed)
-    return receipt_images.phash(img)
+    return receipt_images.phash(img), receipt_images.to_jpeg(img)
+
+
+def _draw_all(jobs: list[ImageJob]) -> list[tuple[str, bytes]]:
+    """Drawing is the slow part of seeding, so use every core, and remember the results:
+    tests reseed the same event many times."""
+    todo = [j for j in dict.fromkeys(jobs) if j not in _drawn]
+    if todo:
+        with ProcessPoolExecutor(mp_context=get_context("spawn")) as pool:
+            _drawn.update(zip(todo, pool.map(_draw, todo, chunksize=8)))
+    return [_drawn[j] for j in jobs]
 
 
 def main() -> None:
@@ -261,6 +272,7 @@ def main() -> None:
         metavar="N",
         help="approve and release the N earliest ready claims, so the ledger has history",
     )
+    p.add_argument("--papers", type=Path, metavar="DIR", help="also save each receipt as a cut-out PNG (for the demo video)")
     args = p.parse_args()
     if args.reset:
         reset()
@@ -269,7 +281,7 @@ def main() -> None:
     from .services import approve, release, run_checks
 
     with SessionLocal.begin() as s:
-        ev = seed(s, args.seed, image_dir=RECEIPT_DIR)
+        ev = seed(s, args.seed, image_dir=RECEIPT_DIR, paper_dir=args.papers)
         counts = run_checks(s, ev)
         if args.demo_activity:
             ready = s.scalars(

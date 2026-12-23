@@ -1,0 +1,134 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Demo stage</title>
+<style>
+  @font-face { font-family: Geist; src: url(/__demo/fonts/geist-latin-wght-normal.woff2); font-weight: 100 900; }
+  * { box-sizing: border-box; margin: 0; }
+  body { width: 1920px; height: 1080px; overflow: hidden; background: #0c2a20; font-family: Geist, sans-serif; color: #fbf7ea; }
+  .layer { position: absolute; inset: 0; }
+  #bg { background: radial-gradient(1300px 900px at 68% 30%, #1d5a43 0%, #12402f 45%, #0a241b 100%); }
+  #scene { perspective: 1900px; overflow: hidden; }
+  #wall { position: absolute; left: 50%; top: 50%; width: 0; height: 0; transform-style: preserve-3d; }
+  .r { position: absolute; width: 176px; }
+  .r canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0; }
+  .r .glow { position: absolute; inset: 4px 2px; box-shadow: 0 0 95px 16px rgba(255,166,40,.8); opacity: 0; }
+  .r .drop { position: absolute; inset: 5px 2px; box-shadow: 0 10px 20px rgba(0,0,0,.42); }
+  .r .amber { opacity: 0; }
+  #shade { background: linear-gradient(180deg, rgba(7,26,19,0) 45%, rgba(7,26,19,.9) 88%); }
+  #head { position: absolute; left: 96px; bottom: 84px; font-size: 124px; font-weight: 640; letter-spacing: -.05em; line-height: .98; white-space: nowrap; }
+  #head div { position: absolute; left: 0; bottom: 0; }
+  #head em { font-style: normal; color: #ffb443; }
+  #tilt { perspective: 2400px; }
+  #win { position: absolute; left: 192px; top: 58px; width: 1536px; height: 864px; border-radius: 18px; overflow: hidden; background: #f6f6f4;
+         box-shadow: 0 50px 110px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.14); }
+  #cam { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; transform-origin: 0 0; }
+  #app { width: 1280px; height: 720px; border: 0; }
+  #cap { position: absolute; left: 0; right: 0; bottom: 48px; text-align: center; font-size: 46px; font-weight: 560; letter-spacing: -.03em; }
+  #cap em { font-style: normal; color: #ffb443; }
+  #cur { position: absolute; width: 40px; height: 40px; filter: drop-shadow(0 3px 5px rgba(0,0,0,.4)); }
+</style>
+<div class="layer" id="bg"></div>
+<div class="layer" id="scene"><div id="wall"></div></div>
+<div class="layer" id="shade"></div>
+<div id="head"><div id="h1">403 receipts.</div><div id="h2">403 receipts.<br><em>20 are bad.</em></div></div>
+<div class="layer" id="tilt"><div id="win"><div id="cam"><iframe id="app"></iframe></div></div></div>
+<div id="cap"></div>
+<svg id="cur" viewBox="0 0 24 24"><path d="M4 2l15 11.5-6.6.9 3.8 7-3 1.6-3.8-7.1L4 20.5z" fill="#111" stroke="#fff" stroke-width="1.4"/></svg>
+<script>
+  const COLS = 34, ROWS = 11, W = 176, GX = 200, GAP = 22;
+  const $ = (id) => document.getElementById(id);
+  const tiles = [];
+  const clamp = (x) => Math.max(0, Math.min(1, x));
+  const smooth = (x) => { x = clamp(x); return x * x * (3 - 2 * x); };
+  // Small deterministic hash so every take lays the wall out the same way.
+  const rnd = (n) => { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); };
+
+  // Receipts come in different lengths, so each column stacks its own, like a pinboard.
+  window.buildWall = async (claims) => {
+    const good = claims.filter((c) => c.status !== "flagged");
+    const bad = claims.filter((c) => c.status === "flagged");
+    // One flagged receipt per block of slots, jittered, so they spread over the whole wall.
+    const slots = new Set();
+    for (let i = 0; i < bad.length; i++) {
+      const col = 2 + Math.floor(((i % 7) + 0.15 + 0.7 * rnd(i + 3)) * (COLS - 4) / 7);
+      let row = 1 + Math.floor((Math.floor(i / 7) + 0.1 + 0.8 * rnd(i + 40)) * (ROWS - 2) / 3);
+      while (slots.has(row * COLS + col)) row++;
+      slots.add(row * COLS + col);
+    }
+    const load = async (c) => createImageBitmap(await (await fetch(`/__papers/${c.id}.png`)).blob());
+    let g = 0, b = 0;
+    const picks = claims.map((_, i) => ({ isBad: slots.has(i), c: slots.has(i) ? bad[b++] : good[g++] }));
+    const images = await Promise.all(picks.map((p) => load(p.c)));
+    const heights = images.map((im) => (W * im.height) / im.width);
+    const colH = Array(COLS).fill(-GAP), colY = Array(COLS).fill(0);
+    picks.forEach((_, i) => { colH[i % COLS] += heights[i] + GAP; });
+    picks.forEach(({ isBad }, i) => {
+      const col = i % COLS, h = heights[i], im = images[i];
+      const x = (col - (COLS - 1) / 2) * GX;
+      const y = colY[col] - colH[col] / 2 + (rnd(col + 77) - 0.5) * 160;
+      colY[col] += h + GAP;
+      const el = document.createElement("div");
+      el.className = "r";
+      el.style.cssText = `left:${x - W / 2}px;top:${y}px;height:${h}px`;
+      const draw = (tint) => {
+        const cv = document.createElement("canvas");
+        cv.width = 440; cv.height = Math.round((440 * im.height) / im.width);
+        const ctx = cv.getContext("2d");
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(im, 0, 0, cv.width, cv.height);
+        if (tint) {
+          ctx.globalCompositeOperation = "multiply"; ctx.fillStyle = tint; ctx.fillRect(0, 0, cv.width, cv.height);
+          ctx.globalCompositeOperation = "destination-in"; ctx.drawImage(im, 0, 0, cv.width, cv.height);
+          cv.className = "amber";
+        }
+        return cv;
+      };
+      const t = { el, bad: isBad, x, rot: (rnd(i + 9) - 0.5) * 6 };
+      if (isBad) { t.glow = document.createElement("div"); t.glow.className = "glow"; el.append(t.glow); }
+      const drop = document.createElement("div"); drop.className = "drop"; el.append(drop, draw());
+      if (isBad) { t.amber = draw("#ffb02e"); el.append(t.amber); }
+      tiles.push(t);
+      $("wall").appendChild(el);
+    });
+  };
+
+  // s.wall: camera {zoom,rx,rz,x,y}; s.scan: 0..1 sweep; the rest are layer opacities and poses.
+  window.setStage = (s) => {
+    const w = s.wall;
+    $("scene").style.display = w.on > 0 ? "" : "none";
+    $("scene").style.opacity = w.on;
+    $("wall").style.transform = `translateZ(${w.z}px) rotateX(${w.rx}deg) rotateZ(${w.rz}deg) translate(${w.x}px, ${w.y}px)`;
+    for (const t of tiles) {
+      // The scan front travels along the wall from left to right.
+      const k = smooth((s.scan * 1.35 - (t.x / (COLS * GX) + 0.5)) / 0.3);
+      if (t.k === k) continue;
+      t.k = k;
+      if (t.bad) {
+        t.el.style.transform = `translateZ(${150 * k}px) rotate(${t.rot * (1 - k)}deg) scale(${1 + 0.4 * k})`;
+        t.glow.style.opacity = k;
+        t.amber.style.opacity = k;
+      } else {
+        t.el.style.transform = `rotate(${t.rot}deg)`;
+        t.el.style.opacity = 1 - 0.72 * k; // fades into the green rather than to grey
+      }
+    }
+    $("shade").style.opacity = s.shade;
+    $("h1").style.opacity = s.h1; $("h1").style.transform = `translateY(${-122 * s.lift}px)`;
+    $("h2").style.opacity = s.h2;
+    const v = s.win;
+    $("tilt").style.display = v.on > 0 ? "" : "none";
+    $("win").style.opacity = Math.min(1, v.on * 3);
+    $("win").style.transform = `translateY(${v.y}px) rotateX(${v.rx}deg) scale(${v.scale})`;
+    // Camera: s.cam.{x,y} is the app point to center, s.cam.z the zoom.
+    const k = 1.2 * s.cam.z;
+    const cx = Math.max(1536 - 1280 * k, Math.min(0, 768 - s.cam.x * k));
+    const cy = Math.max(864 - 720 * k, Math.min(0, 432 - s.cam.y * k));
+    $("cam").style.transform = `translate(${cx}px, ${cy}px) scale(${k})`;
+    if ($("cap").dataset.t !== s.caption) { $("cap").innerHTML = s.caption; $("cap").dataset.t = s.caption; }
+    $("cap").style.opacity = s.capOn;
+    $("cap").style.transform = `translateY(${14 * (1 - s.capOn)}px)`;
+    $("cur").style.opacity = s.curOn;
+    $("cur").style.left = `${s.x - 6}px`; $("cur").style.top = `${s.y - 3}px`;
+    $("cur").style.transform = `scale(${1 - 0.18 * s.press})`;
+  };
+</script>
