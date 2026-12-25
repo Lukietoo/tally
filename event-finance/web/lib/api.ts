@@ -68,24 +68,15 @@ export interface Entry {
   lines: Line[];
 }
 
-export interface Summary {
-  budget_cents: number;
-  spent_cents: number;
-  remaining_cents: number;
-  pending_usd_cents: number;
-  claims_by_status: Partial<Record<ClaimStatus, number>>;
-  requested_by_category: Partial<Record<Category, number>>;
-  spent_by_category: Partial<Record<Category, number>>;
-  failed_checks: Record<string, number>;
-}
-
-export interface Scoreboard {
-  claims: number;
-  planted: number;
-  caught: number;
-  false_positives: number;
-  by_issue: Record<string, { planted: number; caught: number }>;
-  caught_by_check: Record<string, number>;
+export interface Evidence {
+  cap_cents: number;
+  earliest: string;
+  latest: string;
+  event_starts_on: string;
+  event_ends_on: string;
+  peer_median_cents: number | null;
+  peers: { claim_id: number; attendee_name: string; usd_cents: number }[];
+  duplicate_of: Claim | null;
 }
 
 export interface Attendee {
@@ -129,10 +120,9 @@ async function request<T>(path: string, init: RequestInit = {}, role?: Role): Pr
 
 export const api = {
   event: () => request<EventInfo>("/event"),
-  summary: () => request<Summary>("/dashboard/summary"),
-  scoreboard: () => request<Scoreboard>("/scoreboard"),
   claims: () => request<Claim[]>("/claims?limit=500"),
   claim: (id: number) => request<ClaimDetail>(`/claims/${id}`),
+  evidence: (id: number) => request<Evidence>(`/claims/${id}/evidence`),
   attendees: () => request<Attendee[]>("/attendees"),
   entries: (claimId?: number) =>
     request<Entry[]>(claimId === undefined ? "/ledger/entries?limit=1000" : `/ledger/entries?claim_id=${claimId}`),
@@ -164,6 +154,9 @@ export function usd(cents: number | null | undefined, opts: { compact?: boolean 
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(dollars);
 }
 
+/** Nearest dollar, for sentences. Display only, never fed back into a calculation. */
+export const wholeUsd = (cents: number): string => usd(Math.round(cents / 100) * 100).replace(".00", "");
+
 export function money(minor: number, currency: string): string {
   try {
     return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(minor / 100);
@@ -178,20 +171,24 @@ export function shortDate(iso: string): string {
   return `${months[m - 1]} ${d}, ${y}`;
 }
 
+/** "Oct 9", for sentences and chart labels where the year is obvious. */
+export const dayOf = (iso: string): string => shortDate(iso).split(",")[0];
+
+const CITIES: Record<string, string> = {
+  ATL: "Atlanta", AUS: "Austin", BLR: "Bengaluru", BOS: "Boston", DEN: "Denver", JFK: "New York", LAX: "Los Angeles",
+  LHR: "London", LOCAL: "the Bay Area", MEX: "Mexico City", ORD: "Chicago", PDX: "Portland", SAN: "San Diego",
+  SEA: "Seattle", YVR: "Vancouver", YYZ: "Toronto",
+};
+export const cityOf = (origin: string): string => CITIES[origin] ?? origin;
+
 export const CHECK_LABELS: Record<string, string> = {
   currency: "Currency",
-  cap: "Category cap",
-  window: "Travel window",
-  eligible: "Eligibility",
-  duplicate: "Duplicate fields",
-  duplicate_image: "Duplicate image",
-  fare_anomaly: "Fare vs peers",
-};
-
-export const ISSUE_LABELS: Record<string, string> = {
-  inflated_fare: "Inflated fares",
-  duplicate: "Duplicate receipts",
-  out_of_window: "Out-of-window dates",
+  cap: "Spending cap",
+  window: "Travel dates",
+  eligible: "Project submission",
+  duplicate: "Duplicate details",
+  duplicate_image: "Duplicate photo",
+  fare_anomaly: "Fare for the route",
 };
 
 export const CATEGORY_LABELS: Record<Category, string> = {
@@ -200,3 +197,9 @@ export const CATEGORY_LABELS: Record<Category, string> = {
   lodging: "Lodging",
   food: "Food",
 };
+
+/** "expenses:travel:flight" -> "Travel, flight"; "assets:cash" -> "Cash". */
+export function accountName(account: string): string {
+  const words = account.split(":").slice(1).join(", ").replaceAll("_", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
