@@ -1,119 +1,139 @@
 "use client";
 
 import Link from "next/link";
-import { BarList, Card, ErrorBox, Loading, MeterRow, PageHeader, SegmentedBar, StatTile, StatusBadge } from "@/components/ui";
-import { api, CATEGORY_LABELS, CHECK_LABELS, ISSUE_LABELS, usd, type Category } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { Decision } from "@/components/decision";
+import { EvidenceChart, finding, Photos } from "@/components/evidence";
+import { ErrorBox, Loading } from "@/components/ui";
+import { api, CATEGORY_LABELS, usd, type Claim } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 
-export default function Overview() {
-  const { data, error } = useApi(async () => {
-    const [event, summary, score, claims] = await Promise.all([api.event(), api.summary(), api.scoreboard(), api.claims()]);
-    return { event, summary, score, claims };
+// The strip is grouped by what went wrong, in this order. A claim goes in the first group it fits.
+const GROUPS: { label: string; has: (c: Claim) => boolean }[] = [
+  { label: "Fare too high", has: (c) => c.failed_checks.includes("fare_anomaly") || c.failed_checks.includes("cap") },
+  { label: "Sent before", has: (c) => c.failed_checks.some((k) => k.startsWith("duplicate")) },
+  { label: "Wrong dates", has: (c) => c.failed_checks.includes("window") },
+  { label: "Other", has: () => true },
+];
+
+function group(claims: Claim[]) {
+  const left = new Set(claims);
+  return GROUPS.map(({ label, has }) => {
+    const items = [...left].filter(has).sort((a, b) => (b.usd_cents ?? 0) - (a.usd_cents ?? 0));
+    items.forEach((c) => left.delete(c));
+    return { label, items };
+  }).filter((g) => g.items.length);
+}
+
+export default function FlaggedPage() {
+  const { data: claims, error, reload } = useApi(api.claims);
+  const [picked, setPicked] = useState<number | null>(null);
+  const groups = group((claims ?? []).filter((c) => c.status === "flagged"));
+  const order = groups.flatMap((g) => g.items.map((c) => c.id));
+  const id = picked !== null && order.includes(picked) ? picked : order[0];
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLElement && e.target.closest("input, select, textarea")) return;
+      const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+      const next = order[order.indexOf(id) + step];
+      if (step && next !== undefined) setPicked(next);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   });
 
   if (error) return <ErrorBox message={error} />;
-  if (!data) return <Loading />;
-  const { event, summary, score, claims } = data;
+  if (!claims) return <Loading />;
+  if (id === undefined) {
+    return (
+      <p className="px-6 py-16">
+        Nothing is flagged. {claims.filter((c) => c.status === "ready").length} claims passed every check and are{" "}
+        <Link href="/claims?status=ready" className="underline underline-offset-2">
+          ready to approve
+        </Link>
+        .
+      </p>
+    );
+  }
 
-  const sumWhere = (s: string[]) => claims.filter((c) => s.includes(c.status)).reduce((t, c) => t + (c.usd_cents ?? 0), 0);
-  const released = summary.spent_cents;
-  const approved = sumWhere(["approved"]);
-  const inReview = sumWhere(["ready", "flagged"]);
-  const remaining = Math.max(0, event.budget_cents - released - approved - inReview);
-  const flagged = claims.filter((c) => c.status === "flagged");
-  const ready = claims.filter((c) => c.status === "ready");
-
-  const categories = (Object.entries(summary.requested_by_category) as [Category, number][])
-    .sort((a, b) => b[1] - a[1])
-    .map(([cat, cents]) => ({
-      label: CATEGORY_LABELS[cat],
-      value: cents,
-      detail: `${claims.filter((c) => c.category === cat).length} claims requested`,
-    }));
-  const flags = Object.entries(summary.failed_checks)
-    .sort((a, b) => b[1] - a[1])
-    .map(([kind, n]) => ({ label: CHECK_LABELS[kind] ?? kind, value: n, detail: `${n} claims failed this check` }));
+  // After a decision the claim leaves the strip, so move to the one that was next to it.
+  const advance = async () => {
+    const i = order.indexOf(id);
+    setPicked(order[i + 1] ?? order[i - 1] ?? null);
+    await reload();
+  };
 
   return (
-    <>
-      <PageHeader
-        title="Overview"
-        subtitle={`${event.name} · ${claims.length} claims from ${new Set(claims.map((c) => c.attendee_id)).size} attendees`}
-      />
-
-      <div className="grid gap-4 md:grid-cols-[1.4fr_1fr_1fr]">
-        <StatTile hero label="Budget left after everything in the queue" value={usd(remaining, { compact: true })} note={`of ${usd(event.budget_cents, { compact: true })} sponsor budget`} />
-        <StatTile label="Ready to approve" value={String(ready.length)} note={`${usd(sumWhere(["ready"]), { compact: true })} that passed every check`} />
-        <StatTile label="Flagged for review" value={String(flagged.length)} note="Each one says why, with the evidence" />
-      </div>
-
-      <Card title="Where the budget stands" subtitle="Released payouts, approvals waiting on the controller, claims still in review" className="mt-4">
-        <SegmentedBar
-          total={Math.max(event.budget_cents, released + approved + inReview)}
-          format={(v) => usd(v)}
-          parts={[
-            { label: "Released", value: released, color: "var(--series-1)" },
-            { label: "Approved, not released", value: approved, color: "var(--series-2)" },
-            { label: "In review", value: inReview, color: "var(--series-3)" },
-            { label: "Unallocated", value: remaining, color: "var(--neutral-mark)", ink: "var(--ink)" },
-          ]}
-        />
-      </Card>
-
-      <div className="mt-4 grid gap-4 md:grid-cols-2">
-        <Card title="Requested by category" subtitle="USD after conversion, all claims">
-          <BarList rows={categories} format={(v) => usd(v, { compact: true })} />
-        </Card>
-        <Card title="Why claims were flagged" subtitle="Failed checks; one claim can fail more than one">
-          <BarList rows={flags} format={(v) => String(v)} />
-        </Card>
-      </div>
-
-      <div className="mt-4 grid gap-4 md:grid-cols-[1fr_1.2fr]">
-        <Card
-          title="Detection scoreboard"
-          subtitle={`${score.planted} problems planted in the demo data`}
-          action={
-            <span className="rounded-full bg-good-soft px-2 py-0.5 text-xs font-medium text-good-ink">
-              ✓ {score.caught}/{score.planted} caught · {score.false_positives} false positives
-            </span>
-          }
-        >
-          <div className="flex flex-col gap-3">
-            {Object.entries(score.by_issue).map(([issue, v]) => (
-              <MeterRow key={issue} label={ISSUE_LABELS[issue] ?? issue} value={v.caught} max={v.planted} figure={`${v.caught}/${v.planted}`} />
-            ))}
-          </div>
-          <p className="mt-4 text-xs leading-relaxed text-ink-2">
-            Six of the inflated fares were gamed to sit just under the cap, so only the peer comparison catches them. Three
-            duplicates had their totals edited, so only the image hash catches them.
-          </p>
-        </Card>
-
-        <Card title="Needs a look" subtitle="Flagged claims, largest first" action={<Link href="/claims?status=flagged" className="text-xs font-medium text-accent hover:underline">All flagged →</Link>}>
-          <ul className="divide-y divide-[var(--border)]">
-            {flagged
-              .sort((a, b) => (b.usd_cents ?? 0) - (a.usd_cents ?? 0))
-              .slice(0, 6)
-              .map((c) => (
-                <li key={c.id}>
-                  <Link href={`/claims/${c.id}`} className="-mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-2.5 hover:bg-surface-2">
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium">
-                        {c.attendee_name} · {c.vendor}
-                      </div>
-                      <div className="truncate text-xs text-ink-2">{c.failed_checks.map((k) => CHECK_LABELS[k] ?? k).join(", ")}</div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-3">
-                      <span className="tabular text-sm font-medium">{usd(c.usd_cents)}</span>
-                      <StatusBadge status={c.status} />
-                    </div>
-                  </Link>
-                </li>
+    <div className="flex flex-col lg:h-[calc(100dvh-3.25rem)]">
+      <div className="flex shrink-0 gap-3 overflow-x-auto border-b border-line px-4 pb-3 pt-2 md:px-6">
+        {groups.map((g) => (
+          <div key={g.label} style={{ flex: `${g.items.length} 0 auto` }}>
+            <h2 className="mb-1.5 whitespace-nowrap text-sm">
+              {g.label} <span className="text-ink-2">{g.items.length}</span>
+            </h2>
+            <div className="flex gap-1">
+              {g.items.map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => setPicked(c.id)}
+                  aria-pressed={c.id === id}
+                  aria-label={`${c.attendee_name}, ${c.vendor}, ${usd(c.usd_cents)}`}
+                  title={`${c.attendee_name}, ${usd(c.usd_cents)}`}
+                  data-claim={c.id}
+                  className={`h-17 w-12.75 shrink-0 overflow-hidden ${c.id === id ? "outline-3 outline-flag" : "hover:outline-2 hover:outline-ink"}`}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={api.receiptUrl(`/claims/${c.id}/receipt`)} alt="" className="h-full w-full object-cover" />
+                </button>
               ))}
-          </ul>
-        </Card>
+            </div>
+          </div>
+        ))}
       </div>
-    </>
+      <Desk key={id} id={id} onDone={advance} />
+    </div>
+  );
+}
+
+function Desk({ id, onDone }: { id: number; onDone: () => Promise<void> }) {
+  const { data, error } = useApi(async () => {
+    const [claim, evidence] = await Promise.all([api.claim(id), api.evidence(id)]);
+    return { claim, evidence };
+  }, [id]);
+  if (error) return <ErrorBox message={error} />;
+  if (!data) return <div className="flex-1" />;
+  const { claim: c, evidence: e } = data;
+  const { head, more } = finding(c, e);
+  const passed = c.checks.filter((k) => k.passed).length;
+
+  return (
+    <div className="min-h-0 flex-1 lg:flex">
+      <div className={`shrink-0 overflow-y-auto bg-surface-2 ${e.duplicate_of ? "lg:w-1/2" : "lg:aspect-3/4 lg:h-full"}`}>
+        <Photos claim={c} evidence={e} />
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-6 overflow-y-auto px-4 py-6 md:px-9 md:py-8">
+        <div className="max-w-2xl">
+          <h1 className="text-2xl font-semibold leading-snug text-balance md:text-[1.75rem]">{head}</h1>
+          {more.map((m) => (
+            <p key={m} className="mt-2">
+              {m}
+            </p>
+          ))}
+        </div>
+        <div className="max-w-2xl">
+          <EvidenceChart claim={c} evidence={e} />
+        </div>
+        <div className="max-w-md">
+          <Decision claim={c} onDone={onDone} />
+        </div>
+        <p className="mt-auto text-sm text-ink-2">
+          {c.vendor}, {CATEGORY_LABELS[c.category].toLowerCase().replace(/s$/, "")}. {passed} other {passed === 1 ? "check" : "checks"} passed.{" "}
+          <Link href={`/claims/${c.id}`} className="text-ink underline underline-offset-2">
+            See the whole claim
+          </Link>
+        </p>
+      </div>
+    </div>
   );
 }

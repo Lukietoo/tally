@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import statistics
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import ledger
 from .anomaly import FareObs, fare_checks
 from .models import Category, Check, Claim, ClaimStatus, Event
-from .policy import ClaimInput, EventWindow, evaluate
+from .policy import ClaimInput, EventWindow, cap_for, evaluate, fingerprint
+from .receipt_images import PHASH_MATCH_BITS, hamming
 
 ROLES = {"attendee", "organizer", "controller"}
 CAN_DECIDE = {"organizer", "controller"}
@@ -75,6 +78,34 @@ def run_checks(session: Session, event: Event) -> dict[str, int]:
         counts[c.status.value] += 1
     session.flush()
     return counts
+
+
+def evidence(session: Session, claim: Claim, event: Event) -> dict:
+    """What a reviewer needs beside the receipt: the cap, the dates, the peer fares, the earlier copy."""
+    window = EventWindow(event.starts_on, event.ends_on)
+    this = to_input(claim)
+    claims = session.scalars(select(Claim).order_by(Claim.submitted_at, Claim.id)).all()
+
+    fares = [
+        c for c in claims
+        if claim.category == Category.flight and c.category == Category.flight
+        and c.attendee.origin == claim.attendee.origin and c.usd_cents
+    ]
+    duplicate = None
+    if any(k.kind in ("duplicate", "duplicate_image") and not k.passed for k in claim.checks):
+        earlier = [to_input(c) for c in claims[: claims.index(claim)]]
+        same_image = [e for e in earlier if this.phash and e.phash and hamming(this.phash, e.phash) <= PHASH_MATCH_BITS]
+        same_fields = [e for e in earlier if fingerprint(e) == fingerprint(this)]
+        match = next(iter(same_image or same_fields), None)
+        duplicate = session.get(Claim, match.claim_id) if match else None
+    return {
+        "cap_cents": cap_for(this)[1],
+        "earliest": window.earliest,
+        "latest": window.latest,
+        "peer_median_cents": int(statistics.median(c.usd_cents for c in fares)) if fares else None,
+        "peers": [{"claim_id": c.id, "attendee_name": c.attendee.name, "usd_cents": c.usd_cents} for c in fares],
+        "duplicate_of": duplicate,
+    }
 
 
 def _require(role: str, allowed: set[str], action: str) -> None:

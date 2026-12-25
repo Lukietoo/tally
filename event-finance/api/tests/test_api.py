@@ -45,6 +45,27 @@ def test_flagged_detail_has_reasons(client):
     assert bad and all(c["reason"] for c in bad)
 
 
+def test_evidence_agrees_with_the_failed_checks(client):
+    """The numbers drawn beside a receipt must be the ones the check used."""
+    seen = set()
+    for c in client.get("/claims", params={"status": "flagged", "limit": 500}).json():
+        e = client.get(f"/claims/{c['id']}/evidence").json()
+        reasons = {k["kind"]: k["reason"] for k in client.get(f"/claims/{c['id']}").json()["checks"] if not k["passed"]}
+        seen |= set(reasons)
+        if "fare_anomaly" in reasons:
+            assert f"peer median ${e['peer_median_cents'] / 100:,.2f} across {len(e['peers'])} flights" in reasons["fare_anomaly"]
+            assert c["id"] in [p["claim_id"] for p in e["peers"]]
+        if "cap" in reasons:
+            assert c["usd_cents"] > e["cap_cents"]
+        if "window" in reasons:
+            assert not e["earliest"] <= c["receipt_date"] <= e["latest"]
+        for kind in ("duplicate", "duplicate_image"):
+            if kind in reasons:
+                assert f"claim {e['duplicate_of']['id']}" in reasons[kind]
+        assert bool(e["duplicate_of"]) == bool({"duplicate", "duplicate_image"} & set(reasons))
+    assert {"fare_anomaly", "cap", "window", "duplicate"} <= seen
+
+
 def test_scoreboard_endpoint(client):
     sb = client.get("/scoreboard").json()
     assert sb["planted"] == 20

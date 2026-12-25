@@ -46,24 +46,22 @@ const ROLES: { id: Role; label: string; hint: string }[] = [
 export function RoleSwitcher() {
   const { role, setRole } = useRole();
   return (
-    <div className="flex items-center gap-2">
-      <span className="text-xs text-ink-2">Viewing as</span>
-      <div role="radiogroup" aria-label="Demo persona" className="flex rounded-lg bg-surface-2 p-0.5">
+    <label className="flex items-center gap-2 py-2 text-sm text-ink-2">
+      <span className="mr-3">Demo data, no real money</span>
+      Role
+      <select
+        aria-label="Demo role"
+        value={role}
+        title={ROLES.find((r) => r.id === role)?.hint}
+        onChange={(e) => setRole(e.target.value as Role)}
+        className="rounded border border-line bg-page px-2 py-1 font-medium text-ink"
+      >
         {ROLES.map((r) => (
-          <button
-            key={r.id}
-            role="radio"
-            aria-checked={role === r.id}
-            title={r.hint}
-            onClick={() => setRole(r.id)}
-            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-              role === r.id ? "bg-surface text-ink shadow-sm" : "text-ink-2 hover:text-ink"
-            }`}
-          >
+          <option key={r.id} value={r.id}>
             {r.label}
-          </button>
+          </option>
         ))}
-      </div>
-    </div>
+      </select>
+    </label>
   );
 }

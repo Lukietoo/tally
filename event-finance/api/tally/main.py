@@ -99,6 +99,23 @@ class ClaimDetail(ClaimOut):
     receipt: ReceiptOut | None
 
 
+class PeerFare(BaseModel):
+    claim_id: int
+    attendee_name: str
+    usd_cents: int
+
+
+class EvidenceOut(BaseModel):
+    cap_cents: int
+    earliest: date
+    latest: date
+    event_starts_on: date
+    event_ends_on: date
+    peer_median_cents: int | None
+    peers: list[PeerFare]
+    duplicate_of: ClaimOut | None
+
+
 class FieldEdit(BaseModel):
     vendor: str | None = None
     receipt_date: date | None = None
@@ -239,6 +256,19 @@ def get_claim(claim_id: int, db: Db):
     return claim_out(load_claim(db, claim_id), detail=True)
 
 
+@app.get("/claims/{claim_id}/evidence", response_model=EvidenceOut)
+def claim_evidence(claim_id: int, db: Db):
+    ev = get_event(db)
+    e = services.evidence(db, load_claim(db, claim_id), ev)
+    duplicate = e.pop("duplicate_of")
+    return EvidenceOut(
+        **e,
+        event_starts_on=ev.starts_on,
+        event_ends_on=ev.ends_on,
+        duplicate_of=claim_out(duplicate) if duplicate else None,
+    )
+
+
 @app.post("/claims/{claim_id}/approve", response_model=ClaimDetail)
 def approve_claim(claim_id: int, body: Decision, db: Db, role: Role):
     return claim_out(act(services.approve, db, load_claim(db, claim_id), role, body.note), detail=True)
@@ -328,11 +358,15 @@ async def upload_receipt(
 
 
 @app.get("/claims/{claim_id}/receipt")
-def receipt_image(claim_id: int, db: Db):
-    c = load_claim(db, claim_id)
-    if c.receipt is None or not c.receipt.image_url:
+def receipt_image(claim_id: int):
+    # Not the Db dependency: that holds its connection until the file has been sent, and the
+    # review page asks for every flagged photo at once.
+    with SessionLocal.begin() as db:
+        receipt = load_claim(db, claim_id).receipt
+        filename = receipt.image_url if receipt else None
+    if not filename:
         raise HTTPException(404, "no receipt image")
-    path = (RECEIPT_DIR / c.receipt.image_url).resolve()
+    path = (RECEIPT_DIR / filename).resolve()
     if RECEIPT_DIR.resolve() not in path.parents or not path.exists():
         raise HTTPException(404, "receipt image missing")
     return FileResponse(path)

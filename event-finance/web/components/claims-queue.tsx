@@ -3,11 +3,21 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
-import { ErrorBox, Loading, PageHeader, StatusBadge } from "@/components/ui";
-import { api, CATEGORY_LABELS, CHECK_LABELS, money, shortDate, usd, type Category, type Claim, type ClaimStatus } from "@/lib/api";
+import { Page } from "@/components/shell";
+import { ErrorBox, Loading, Status } from "@/components/ui";
+import { api, CATEGORY_LABELS, CHECK_LABELS, cityOf, money, shortDate, usd, type Category, type Claim, type ClaimStatus } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 
 const STATUSES: (ClaimStatus | "all")[] = ["all", "flagged", "ready", "approved", "released", "rejected"];
+const STATUS_TABS: Record<ClaimStatus | "all", string> = {
+  all: "All",
+  submitted: "Not checked",
+  flagged: "Flagged",
+  ready: "Ready",
+  approved: "Approved",
+  released: "Paid",
+  rejected: "Rejected",
+};
 type SortKey = "submitted_at" | "usd_cents" | "attendee_name";
 
 export function ClaimsQueue() {
@@ -52,41 +62,39 @@ export function ClaimsQueue() {
 
   const header = (key: SortKey, label: string, right = false) => (
     <th
-      className={`px-4 py-2.5 font-medium ${right ? "text-right" : "text-left"}`}
+      className={`py-2 pr-4 font-medium ${right ? "text-right" : "text-left"}`}
       aria-sort={sort.key === key ? (sort.desc ? "descending" : "ascending") : "none"}
     >
-      <button onClick={() => setSort((s) => ({ key, desc: s.key === key ? !s.desc : true }))} className="inline-flex items-center gap-1 hover:text-ink">
+      <button onClick={() => setSort((s) => ({ key, desc: s.key === key ? !s.desc : true }))} className="hover:text-ink">
         {label}
-        {sort.key === key && <span aria-hidden>{sort.desc ? "↓" : "↑"}</span>}
+        {sort.key === key && <span aria-hidden> {sort.desc ? "↓" : "↑"}</span>}
       </button>
     </th>
   );
 
   return (
-    <>
-      <PageHeader title="Claims" subtitle={`${rows.length} shown · ${usd(total)} requested`} />
-
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <div className="flex rounded-lg bg-surface-2 p-0.5" role="tablist" aria-label="Status">
+    <Page title="All claims" intro={`${rows.length} claims, ${usd(total)}`}>
+      <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
+        <div className="flex flex-wrap gap-x-4" role="tablist" aria-label="Status">
           {STATUSES.map((s) => (
             <button
               key={s}
               role="tab"
               aria-selected={status === s}
               onClick={() => setParam("status", s)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize ${status === s ? "bg-surface text-ink shadow-sm" : "text-ink-2 hover:text-ink"}`}
+              className={`border-b-2 py-1.5 ${status === s ? "border-ink font-semibold" : "border-transparent text-ink-2 hover:text-ink"}`}
             >
-              {s} <span className="tabular text-ink-3">{s === "all" ? data.length : counts[s] ?? 0}</span>
+              {STATUS_TABS[s]} <span className="tabular font-normal text-ink-2">{s === "all" ? data.length : counts[s] ?? 0}</span>
             </button>
           ))}
         </div>
         <select
           value={category}
           onChange={(e) => setParam("category", e.target.value)}
-          className="rounded-lg border border-line bg-surface px-3 py-1.5 text-sm"
+          className="h-9 rounded border border-line bg-page px-2"
           aria-label="Category"
         >
-          <option value="all">All categories</option>
+          <option value="all">Every category</option>
           {(Object.keys(CATEGORY_LABELS) as Category[]).map((c) => (
             <option key={c} value={c}>
               {CATEGORY_LABELS[c]}
@@ -96,22 +104,22 @@ export function ClaimsQueue() {
         <input
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="Search name, vendor or #id"
-          className="w-56 rounded-lg border border-line bg-surface px-3 py-1.5 text-sm placeholder:text-ink-3"
+          placeholder="Name, vendor or claim number"
+          aria-label="Search claims"
+          className="h-9 w-60 rounded border border-line bg-page px-3 placeholder:text-ink-3"
         />
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
-        <table className="w-full text-sm">
-          <thead className="border-b border-line text-xs text-ink-2">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-2xl text-sm">
+          <thead className="border-b border-ink text-ink-2">
             <tr>
-              <th className="px-4 py-2.5 text-left font-medium">#</th>
-              {header("attendee_name", "Attendee")}
-              <th className="px-4 py-2.5 text-left font-medium">Receipt</th>
-              <th className="px-4 py-2.5 text-left font-medium">Status</th>
-              <th className="px-4 py-2.5 text-left font-medium">Checks</th>
-              {header("usd_cents", "Amount (USD)", true)}
-              {header("submitted_at", "Submitted", true)}
+              <th className="w-12 py-2 pr-4 text-left font-medium">No.</th>
+              {header("attendee_name", "Who")}
+              <th className="py-2 pr-4 text-left font-medium">Receipt</th>
+              <th className="py-2 pr-4 text-left font-medium">Status</th>
+              {header("submitted_at", "Sent in")}
+              {header("usd_cents", "Amount", true)}
             </tr>
           </thead>
           <tbody>
@@ -120,46 +128,38 @@ export function ClaimsQueue() {
             ))}
           </tbody>
         </table>
-        {rows.length > 200 && <p className="px-4 py-3 text-xs text-ink-3">Showing the first 200 of {rows.length}. Filter to narrow it down.</p>}
-        {rows.length === 0 && <p className="px-4 py-10 text-center text-sm text-ink-3">No claims match these filters.</p>}
+        {rows.length > 200 && <p className="py-3 text-sm text-ink-2">Showing the first 200. Filter to see the rest.</p>}
+        {rows.length === 0 && <p className="py-10 text-sm text-ink-2">No claims match.</p>}
       </div>
-    </>
+    </Page>
   );
 }
 
 function Row({ c }: { c: Claim }) {
   return (
-    <tr className="border-b border-line last:border-0 hover:bg-surface-2">
-      <td className="tabular px-4 py-2.5 text-ink-3">
-        <Link href={`/claims/${c.id}`} className="hover:underline">
-          {c.id}
-        </Link>
-      </td>
-      <td className="px-4 py-2.5">
-        <Link href={`/claims/${c.id}`} className="font-medium hover:underline">
+    <tr className="border-b border-line align-top hover:bg-surface-2">
+      <td className="tabular py-2 pr-4 text-ink-2">{c.id}</td>
+      <td className="py-2 pr-4">
+        <Link href={`/claims/${c.id}`} className="font-medium underline-offset-2 hover:underline">
           {c.attendee_name}
         </Link>
-        <div className="text-xs text-ink-3">from {c.origin === "LOCAL" ? "Bay Area" : c.origin}</div>
+        <div className="text-ink-2">{cityOf(c.origin).replace(/^the /, "")}</div>
       </td>
-      <td className="px-4 py-2.5">
-        <div>{c.vendor}</div>
-        <div className="text-xs text-ink-3">
-          {CATEGORY_LABELS[c.category]} · {shortDate(c.receipt_date)}
-          {c.currency !== "USD" && ` · ${money(c.amount_minor, c.currency)}`}
+      <td className="py-2 pr-4">
+        {c.vendor}
+        <div className="text-ink-2">
+          {CATEGORY_LABELS[c.category]}, {shortDate(c.receipt_date)}
         </div>
       </td>
-      <td className="px-4 py-2.5">
-        <StatusBadge status={c.status} />
+      <td className="py-2 pr-4">
+        <Status status={c.status} />
+        {c.failed_checks.length > 0 && <div className="text-ink-2">{c.failed_checks.map((k) => CHECK_LABELS[k] ?? k).join("; ")}</div>}
       </td>
-      <td className="px-4 py-2.5 text-xs">
-        {c.failed_checks.length === 0 ? (
-          <span className="text-good-ink">✓ All passed</span>
-        ) : (
-          <span className="text-warning-ink">▲ {c.failed_checks.map((k) => CHECK_LABELS[k] ?? k).join(", ")}</span>
-        )}
+      <td className="tabular py-2 pr-4 text-ink-2">{shortDate(c.submitted_at)}</td>
+      <td className="tabular py-2 text-right font-medium">
+        {usd(c.usd_cents)}
+        {c.currency !== "USD" && <div className="font-normal text-ink-2">{money(c.amount_minor, c.currency)}</div>}
       </td>
-      <td className="tabular px-4 py-2.5 text-right font-medium">{usd(c.usd_cents)}</td>
-      <td className="tabular px-4 py-2.5 text-right text-ink-2">{shortDate(c.submitted_at)}</td>
     </tr>
   );
 }

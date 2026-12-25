@@ -1,95 +1,56 @@
 @import "tailwindcss";
 
-/* Design tokens. Chart colors follow the dataviz reference palette (validated light/dark steps). */
+/* White paper, black ink, and one red that only ever means "look at this". */
 :root {
   color-scheme: light;
-  --page: #f6f6f4;
-  --surface: #ffffff;
-  --surface-2: #f1f1ef;
-  --border: rgba(11, 11, 11, 0.1);
-  --ink: #191919;
-  --ink-2: #666666;
-  --ink-3: #8a8a8a;
-  --grid: #e7e7e7;
-  --axis: #c2c2c2;
-  --accent: #257de0;
-  --accent-soft: #e8f1fc;
-  --track: #cce3fd;
-  --good: #0aac23;
-  --good-ink: #006c10;
-  --good-soft: #e6f6e9;
-  --warning: #fbb315;
-  --warning-ink: #8a5a00;
-  --warning-soft: #fdf3dc;
-  --critical: #dc3c3d;
-  --critical-ink: #b42a2b;
-  --critical-soft: #fbe7e7;
-  --series-1: #257de0;
-  --series-2: #f47230;
-  --series-3: #00b894;
-  --series-4: #f2a600;
-  --neutral-mark: #c9c9c6;
+  --page: #ffffff;
+  --surface-2: #f2f2f0;
+  --border: #dcdcd8;
+  --ink: #17181a;
+  --ink-2: #5c5e62;
+  --ink-3: #74767a;
+  --flag: #c4161c;
+  --flag-soft: #fdeeee;
+  --mark: #a9abae;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --page: #0b0b0b;
-    --surface: #191919;
-    --surface-2: #222222;
-    --border: rgba(255, 255, 255, 0.1);
-    --ink: #efefef;
-    --ink-2: #9c9c9c;
-    --ink-3: #7a7a7a;
-    --grid: #303030;
-    --axis: #474747;
-    --accent: #338ced;
-    --accent-soft: #15273d;
-    --track: #1757ac;
-    --good: #0aac23;
-    --good-ink: #53c556;
-    --good-soft: #13261a;
-    --warning: #fbb315;
-    --warning-ink: #fbb315;
-    --warning-soft: #2e2510;
-    --critical: #dc3c3d;
-    --critical-ink: #eb6263;
-    --critical-soft: #331616;
-    --series-1: #338ced;
-    --series-2: #e76624;
-    --series-3: #00a888;
-    --series-4: #d28e05;
-    --neutral-mark: #4a4a4a;
+    --page: #131415;
+    --surface-2: #1f2123;
+    --border: #35383b;
+    --ink: #f0f0ee;
+    --ink-2: #a9acb0;
+    --ink-3: #8d9094;
+    --flag: #ff6b66;
+    --flag-soft: #351a1b;
+    --mark: #6d7175;
   }
 }
 
 @theme inline {
   --color-page: var(--page);
-  --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
   --color-line: var(--border);
   --color-ink: var(--ink);
   --color-ink-2: var(--ink-2);
   --color-ink-3: var(--ink-3);
-  --color-accent: var(--accent);
-  --color-accent-soft: var(--accent-soft);
-  --color-good: var(--good);
-  --color-good-ink: var(--good-ink);
-  --color-good-soft: var(--good-soft);
-  --color-warning: var(--warning);
-  --color-warning-ink: var(--warning-ink);
-  --color-warning-soft: var(--warning-soft);
-  --color-critical: var(--critical);
-  --color-critical-ink: var(--critical-ink);
-  --color-critical-soft: var(--critical-soft);
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --color-flag: var(--flag);
+  --color-flag-soft: var(--flag-soft);
+  --color-mark: var(--mark);
+  --font-sans: var(--font-public-sans), system-ui, sans-serif;
 }
 
 body {
   background: var(--page);
   color: var(--ink);
   font-family: var(--font-sans);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
 .tabular {
