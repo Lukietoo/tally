@@ -2,7 +2,7 @@
 
 Hackathons pay students back for flights and trains, and someone has to read every receipt. Tally reads them with Claude, checks each one against the travel rules and what other people paid, and shows why anything was flagged. A person still approves, and a different person pays.
 
-[![28-second demo](demo/poster.jpg)](demo/tally-demo.mp4)
+[![29-second demo](demo/poster.jpg)](demo/tally-demo.mp4)
 
 The event, people and receipts are made up, and no real money moves. It isn't deployed.
 
@@ -36,6 +36,8 @@ cd event-finance/web
 npm install
 npm run dev   # http://localhost:3000, expects the API on http://localhost:8000
 ```
+
+It opens on the flagged receipts. The arrow keys move between them, and rejecting or approving one brings up the next.
 
 Set `NEXT_PUBLIC_TALLY_API` if the API is somewhere else. Without Claude credentials, uploads fail with a clear error and everything else works.
 

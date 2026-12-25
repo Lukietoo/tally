@@ -66,9 +66,10 @@ export function Photos({ claim: c, evidence: e }: { claim: ClaimDetail; evidence
       <dd className={`tabular ${mark && x.amount_minor !== twin.amount_minor ? "font-semibold text-flag" : ""}`}>{money(x.amount_minor, x.currency)}</dd>
     </dl>
   );
+  // The typed details sit above the photos so the difference is on screen without scrolling.
   return (
     <div className="grid grid-cols-2 gap-px">
-      <figure>
+      <figure className="flex flex-col-reverse justify-end">
         {photo(twin.id, twin.vendor)}
         <figcaption>
           <Link href={`/claims/${twin.id}`} className="block px-4 pt-3 text-sm font-semibold underline underline-offset-2">
@@ -77,7 +78,7 @@ export function Photos({ claim: c, evidence: e }: { claim: ClaimDetail; evidence
           {rows(twin, false)}
         </figcaption>
       </figure>
-      <figure>
+      <figure className="flex flex-col-reverse justify-end">
         {photo(c.id, c.vendor)}
         <figcaption>
           <div className="px-4 pt-3 text-sm font-semibold">Claim {c.id}</div>

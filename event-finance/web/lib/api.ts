@@ -172,7 +172,7 @@ export function shortDate(iso: string): string {
 }
 
 /** "Oct 9", for sentences and chart labels where the year is obvious. */
-export const dayOf = (iso: string): string => shortDate(iso).split(",")[0];
+export const dayOf = (iso: string): string => shortDate(iso).split(",")[0].replace(" ", "\u00a0");
 
 const CITIES: Record<string, string> = {
   ATL: "Atlanta", AUS: "Austin", BLR: "Bengaluru", BOS: "Boston", DEN: "Denver", JFK: "New York", LAX: "Los Angeles",

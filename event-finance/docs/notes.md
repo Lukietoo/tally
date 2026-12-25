@@ -27,7 +27,7 @@ Leave Claude credentials off the public API. Personas are a demo switch, not rea
 
 ## Record the demo
 
-Seed with `--papers ../demo/papers` so the opening can use the receipt cut-outs. Then, with the API and `npm run build && npm start` in `web/`, run `node demo/record.js out.mp4` (needs Playwright and ffmpeg). `node demo/record.js --stills dir` renders just the opening as images.
+Seed with `--papers ../demo/papers` so the opening can use the receipt cut-outs. Then, with the API and `npm run build && npm start` in `web/`, run `node demo/record.js out.mp4` (needs Playwright and ffmpeg). `FPS=3 node demo/record.js draft.mp4` makes a quick draft. Recording rejects and pays claims, so reseed the database before each take.
 
 ## Design
 

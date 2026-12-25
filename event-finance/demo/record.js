@@ -5,27 +5,25 @@
 //   python -m tally.seed --reset --demo-activity 90 --papers ../demo/papers
 //   (then start the API and `next start`)
 //   node record.js out.mp4
-//   node record.js --stills dir      only the opening, as a few JPEGs, for checking the design
+//   FPS=3 node record.js draft.mp4   quick draft, for checking every scene
 //
-// It rejects one claim and releases another, so reseed before recording again.
+// It rejects one claim and pays another, so reseed before recording again.
 const { chromium } = require("playwright");
 const { spawn } = require("child_process");
 const { once } = require("events");
-const fs = require("fs");
 const path = require("path");
 
-const STILLS = process.argv[2] === "--stills" ? process.argv[3] : null;
-const OUT = STILLS ? null : process.argv[2] || "tally-demo.mp4";
+const OUT = process.argv[2] || "tally-demo.mp4";
 const WEB = process.env.TALLY_WEB || "http://localhost:3000";
 const API = process.env.TALLY_API || "http://localhost:8000";
 const PAPERS = process.env.TALLY_PAPERS || path.join(__dirname, "papers");
-const FPS = 30;
+const FPS = Number(process.env.FPS || 30);
+const K = 1.45, APP = { w: 1324, h: 679 }, VIEW = { w: 1920, h: 984 }; // keep in step with stage.html
 const inOut = (t) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
 const out = (t) => 1 - (1 - t) ** 3;
 const mix = (a, b, t) => a + (b - a) * t;
 const clamp = (t) => Math.max(0, Math.min(1, t));
-const DRY = !!process.env.DRY; // walk through every step without filming
-const secs = (s) => Math.max(1, DRY ? 1 : Math.round(s * FPS));
+const secs = (s) => Math.max(1, Math.round(s * FPS));
 
 (async () => {
   const claims = await (await fetch(`${API}/claims?limit=500`)).json();
@@ -39,25 +37,33 @@ const secs = (s) => Math.max(1, DRY ? 1 : Math.round(s * FPS));
   });
   await page.route("**/__papers/*.png", (route) => route.fulfill({ path: path.join(PAPERS, path.basename(new URL(route.request().url()).pathname)) }));
   await page.goto(`${WEB}/__demo/stage.html`);
-  await page.evaluate(async (c) => { await window.buildWall(c); await document.fonts.load("600 20px Geist"); }, claims);
+  await page.evaluate(async (c) => { await window.buildWall(c); await document.fonts.load('500 38px "Public Sans"'); }, claims);
   await page.evaluate((u) => { document.getElementById("app").src = u; }, `${WEB}/`);
   const app = page.frameLocator("#app");
-  await app.getByText("Detection scoreboard").waitFor();
+  await app.locator("[data-claim]").first().waitFor();
   const frame = page.frames().find((f) => f.parentFrame());
   await frame.waitForLoadState("networkidle");
 
-  const ff = OUT && spawn("ffmpeg", [
+  const ff = spawn("ffmpeg", [
     "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(FPS), "-c:v", "mjpeg", "-i", "-",
-    "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", OUT,
+    "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-movflags", "+faststart", OUT,
   ], { stdio: ["pipe", "inherit", "inherit"] });
 
   let frames = 0;
   const s = {
-    wall: { on: 1, z: 0, rx: 0, rz: 0, x: 0, y: 0 }, scan: 0, shade: 1, h1: 1, h2: 0, lift: 0,
-    win: { on: 0, y: 1100, rx: 40, scale: 0.9 }, cam: { x: 640, y: 360, z: 1 },
-    caption: "", capOn: 0, x: 1250, y: 700, press: 0, curOn: 0,
+    wall: { z: 0, rx: 0, rz: 0, x: 0, y: 0 }, fade: 0, fly: 0, ground: 0,
+    cam: { x: APP.w / 2, y: APP.h / 2, z: 1 }, pan: { x: 0, y: 0 },
+    caption: "", capOn: 0, x: 1500, y: 760, press: 0, curOn: 0,
+  };
+  const pan = () => {
+    const k = K * s.cam.z;
+    s.pan = {
+      x: Math.max(VIEW.w - APP.w * k, Math.min(0, VIEW.w / 2 - s.cam.x * k)),
+      y: Math.max(VIEW.h - APP.h * k, Math.min(0, VIEW.h / 2 - s.cam.y * k)),
+    };
   };
   const shot = async () => {
+    pan();
     await page.evaluate((v) => window.setStage(v), s);
     return page.screenshot({ type: "jpeg", quality: 93 });
   };
@@ -72,118 +78,106 @@ const secs = (s) => Math.max(1, DRY ? 1 : Math.round(s * FPS));
     const n = secs(t);
     for (let i = 1; i <= n; i++) { await step(ease(i / n)); await write(await shot()); }
   };
-
-  // The opening, as a pure function of time so stills and video always agree.
-  const OPEN = 5.4;
-  const opening = (t) => {
-    const pull = inOut(clamp(t / 2.9)) * 0.88 + clamp(t / OPEN) * 0.12;
-    s.wall = { on: 1, z: mix(820, -3750, pull), rx: mix(48, 24, pull), rz: mix(-24, -9, pull), x: mix(120, 40, pull), y: mix(-40, -260, pull) };
-    s.scan = clamp((t - 0.6) / 1.5);
-    s.lift = inOut(clamp((t - 0.9) / 0.5));
-    s.h2 = clamp((t - 1.2) / 0.35);
-    s.h1 = 1;
-    const up = out(clamp((t - 3.7) / 1.5));
-    s.win = { on: up, y: mix(1000, 0, up), rx: mix(50, 0, up), scale: mix(0.86, 1, up) };
-    const gone = 1 - clamp((t - 3.6) / 0.4);
-    s.h1 *= gone; s.h2 *= gone; s.shade = mix(0.55, mix(1, 0.8, pull), gone);
-    s.wall.on = mix(0.3, 1, 1 - clamp((t - 4.0) / 1.2));
+  const caption = async (text) => {
+    if (s.caption) await animate(0.1, (t) => { s.capOn = 1 - t; });
+    s.caption = text;
+    await animate(0.15, (t) => { s.capOn = t; }, out);
   };
-
-  if (STILLS) {
-    fs.mkdirSync(STILLS, { recursive: true });
-    for (const t of [0, 0.8, 1.5, 2.1, 3.0, 3.6, 4.1, 4.5, 5.4]) { opening(t); fs.writeFileSync(path.join(STILLS, `${t.toFixed(1)}.jpg`), await shot()); }
-    await browser.close();
-    return;
-  }
-
-  const caption = async (html) => {
-    if (s.caption) await animate(0.13, (t) => { s.capOn = 1 - t; });
-    s.caption = html;
-    if (html) await animate(0.22, (t) => { s.capOn = t; }, out);
-  };
-  const scrollY = () => frame.evaluate(() => window.scrollY);
-  const scrollTo = async (target, t = 0.6) => {
-    const from = await scrollY();
-    const max = await frame.evaluate(() => document.documentElement.scrollHeight - innerHeight);
-    const to = Math.max(0, Math.min(target, max));
-    if (Math.abs(to - from) > 2) await animate(t, (k) => frame.evaluate((y) => window.scrollTo(0, y), mix(from, to, k)));
-  };
-  // Position of an element inside the app, in app pixels.
-  const inApp = (loc) => loc.evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, cx: r.x + Math.min(r.width / 2, 120) }; });
+  const box = (loc) => loc.evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
   const zoom = async (to, t = 0.7) => { const c = { ...s.cam }; await animate(t, (k) => { s.cam = { x: mix(c.x, to.x, k), y: mix(c.y, to.y, k), z: mix(c.z, to.z, k) }; }); };
-  const wide = (t = 0.5) => zoom({ x: 640, y: 360, z: 1 }, t);
-  const reveal = async (loc, at = 360) => scrollTo((await scrollY()) + (await inApp(loc)).y - at);
-  const click = async (loc, ready) => {
+  const wide = (t = 0.5) => zoom({ x: APP.w / 2, y: APP.h / 2, z: 1 }, t);
+  const settle = async () => { await frame.waitForLoadState("networkidle"); await page.waitForTimeout(200); };
+  const point = async (loc) => {
     await loc.waitFor();
-    // Only called with the camera wide, where one app pixel is 1.2 stage pixels.
-    const b = await inApp(loc);
-    const [x0, y0, x1, y1] = [s.x, s.y, 192 + 1.2 * b.cx, 58 + 1.2 * b.y];
-    await animate(0.42, (t) => { s.x = mix(x0, x1, t); s.y = mix(y0, y1, t); s.curOn = Math.max(s.curOn, t); });
-    await animate(0.07, (t) => { s.press = t; });
-    await loc.evaluate((el) => el.click()); // real clicks miss inside a scaled iframe
-    if (ready) await ready();
-    await frame.waitForLoadState("networkidle");
-    await page.waitForTimeout(250); // let real-time CSS transitions finish between frames
-    await animate(0.07, (t) => { s.press = 1 - t; });
+    const b = await box(loc);
+    pan();
+    const [x0, y0] = [s.x, s.y];
+    const [x1, y1] = [s.pan.x + K * s.cam.z * (b.x + Math.min(b.w / 2, 70)), s.pan.y + K * s.cam.z * (b.y + b.h * 0.6)];
+    await animate(0.5, (t) => { s.x = mix(x0, x1, t); s.y = mix(y0, y1, t); s.curOn = Math.max(s.curOn, t); });
+  };
+  const press = async (act) => {
+    await animate(0.08, (t) => { s.press = t; });
+    await act();
+    await settle();
+    await animate(0.08, (t) => { s.press = 1 - t; });
+  };
+  const click = async (loc, ready) => {
+    await point(loc);
+    await press(async () => { await loc.evaluate((el) => el.click()); if (ready) await ready(); }); // real clicks miss inside a scaled iframe
   };
   const seen = (text) => () => app.getByText(text).first().waitFor();
-  const link = (href) => app.locator(`main a[href="${href}"]`).first();
-  const nav = (name) => app.locator("aside").getByRole("link", { name });
+  const thumb = (id) => app.locator(`[data-claim="${id}"]`);
 
-  for (let i = 0; i < OPEN * FPS; i += DRY ? 20 : 1) { opening(i / FPS); await write(await shot()); }
+  // ---- the wall: close up, pull back, and only the flagged receipts stay
+  const LAST = { z: -4450, rx: 0, rz: 0, x: 0, y: 0 };
+  s.caption = `${claims.length} travel receipts from one hackathon`;
+  s.capOn = 1;
+  const OPEN = 3.6;
+  for (let i = 0; i < OPEN * FPS; i++) {
+    const t = i / FPS;
+    const k = inOut(clamp(t / 3.2)) * 0.94 + clamp(t / OPEN) * 0.06;
+    s.wall = { z: mix(780, LAST.z, k), rx: mix(46, 0, k), rz: mix(-22, 0, k), x: mix(120, 0, k), y: mix(-40, 0, k) };
+    s.fade = clamp((t - 1.7) / 1.5);
+    if (t > 2.2) s.caption = `${claims.filter((c) => c.status === "flagged").length} of them need a second look`;
+    await write(await shot());
+  }
+  s.wall = LAST; s.fade = 1;
+  await hold(0.3);
 
-  // The wall stands still while the app is up: swap it for a picture of itself, which draws faster.
-  const pose = structuredClone(s);
-  s.win = { ...s.win, on: 0 };
-  const still = (await shot()).toString("base64");
-  await page.evaluate((b) => { document.getElementById("bg").style.background = `url(data:image/jpeg;base64,${b})`; }, still);
-  Object.assign(s, pose, { wall: { ...pose.wall, on: 0 }, shade: 0 });
+  // ---- they fly into the app, onto their own thumbnails
+  const landing = await frame.evaluate(() => Object.fromEntries([...document.querySelectorAll("[data-claim]")].map((b) => {
+    const r = b.getBoundingClientRect();
+    return [b.dataset.claim, { x: r.x, y: r.y, w: r.width, h: r.height, src: b.querySelector("img").src }];
+  })));
+  const hide = await frame.addStyleTag({ content: "[data-claim] { opacity: 0 }" });
+  await page.evaluate(([w, to]) => window.liftOff(w, to), [LAST, landing]);
+  await animate(1.5, (t) => { s.fly = t; s.ground = inOut(clamp((t - 0.25) / 0.6)); }, (t) => t);
+  await hide.evaluate((el) => el.remove());
+  s.fly = 2; // the real thumbnails take over
+  await hold(0.5);
 
-  await caption("Every claim checked. <em>Every flag explained.</em>");
-  await hold(1.3);
-
-  // An inflated fare that stays under the cap
-  await click(app.getByRole("link", { name: /All flagged/ }), seen("20 shown"));
-  await reveal(link("/claims/173"));
-  await click(link("/claims/173"), seen("Claim #173"));
-  await frame.evaluate(() => window.scrollTo(0, 0));
-  await caption("$541 is under the $600 limit. <em>Others paid $181.</em>");
-  const fare = await inApp(app.getByText("Fare vs peers").first());
-  await zoom({ x: fare.x + 60, y: fare.y + 90, z: 1.75 });
-  await hold(2.2);
-  await caption("");
+  // ---- a fare that is under the cap but far above everyone else's
+  await caption("This fare is under the $600 cap, so the cap alone would miss it");
+  await click(thumb(173), seen("Chloe Evans paid"));
+  await hold(0.7);
+  await zoom({ x: 760, y: 320, z: 1.45 });
+  await hold(1.9);
   await wide();
 
-  // A resubmitted receipt
-  await click(nav("Claims"), seen("403 shown"));
-  await click(app.getByRole("tab", { name: /^Flagged/i }), seen("20 shown"));
-  await click(link("/claims/401"), seen("Claim #401"));
-  await frame.evaluate(() => window.scrollTo(0, 0));
-  await caption("Same receipt, edited and resubmitted. <em>Caught by its image.</em>");
-  const dup = await inApp(app.getByText("Duplicate image").first());
-  await zoom({ x: dup.x - 60, y: dup.y + 90, z: 1.6 });
-  await hold(2.2);
-  await caption("");
+  // ---- the same photo again with a different amount
+  await click(thumb(402), seen("Jon Kim sent"));
+  await caption("The same photo was sent twice, with a higher amount the second time");
+  await hold(0.6);
+  await zoom({ x: 330, y: 390, z: 1.5 });
+  await hold(1.8);
   await wide();
-
-  // Approve, then pay as the controller
-  await click(nav("Claims"), seen("403 shown"));
-  await click(app.getByRole("tab", { name: /^Ready/i }), seen("293 shown"));
-  await caption("One person approves. <em>Another one pays.</em>");
-  await click(app.locator('main a[href^="/claims/"]').first(), seen("Decision"));
-  const approve = app.getByRole("button", { name: "Approve" });
-  await reveal(approve, 470);
-  await click(approve, () => app.getByRole("button", { name: /Release/ }).waitFor());
-  await click(app.getByRole("radio", { name: "Controller" }));
-  await click(app.getByRole("button", { name: /Release/ }), seen("Released by the controller"));
-  await scrollTo(9999);
+  await caption("Rejecting it brings up the next one");
+  await click(app.getByRole("button", { name: "Reject" }), () => thumb(402).waitFor({ state: "detached" }));
   await hold(0.9);
 
-  await click(nav("Ledger"), seen("Account balances"));
-  await frame.evaluate(() => window.scrollTo(0, 0));
-  await caption("Every payment lands in a ledger <em>that has to balance.</em>");
-  await zoom({ x: 900, y: 200, z: 1.35 });
-  await hold(2.4);
+  // ---- too early
+  await click(thumb(51), seen("Fern Lopez"));
+  await caption("These fries were bought seven weeks before the hackathon");
+  await hold(2.0);
+
+  // ---- approve, then pay as someone else
+  await click(app.getByRole("link", { name: "All claims" }), seen("403 claims"));
+  await click(app.getByRole("tab", { name: /^Ready/ }), seen("293 claims"));
+  await caption("An organizer approves a claim, and only the controller can pay it");
+  await click(app.locator('main a[href^="/claims/"]').first(), seen("checks passed"));
+  await click(app.getByRole("button", { name: /^Approve/ }), seen("Only the controller"));
+  await hold(0.4);
+  const role = app.getByLabel("Demo role");
+  await point(role);
+  await press(() => role.selectOption("controller"));
+  await click(app.getByRole("button", { name: /^Pay/ }), seen("The ledger entries are below"));
+  await hold(0.7);
+
+  await click(app.getByRole("link", { name: "Ledger" }), seen("Debits and credits match"));
+  await caption("The payment is now in the ledger");
+  await hold(0.5);
+  await zoom({ x: 1000, y: 430, z: 1.42 });
+  await hold(2.0);
 
   ff.stdin.end();
   await once(ff, "close");
