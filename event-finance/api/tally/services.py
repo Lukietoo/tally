@@ -117,6 +117,8 @@ def approve(session: Session, claim: Claim, role: str, note: str | None = None) 
     _require(role, CAN_DECIDE, "approve claims")
     if claim.status not in (ClaimStatus.ready, ClaimStatus.flagged):
         raise WorkflowError(f"claim {claim.id} is {claim.status.value}, not reviewable")
+    if claim.usd_cents is None or claim.usd_cents <= 0:
+        raise WorkflowError("claim needs a positive USD amount; correct the receipt total or currency before approving")
     if claim.status == ClaimStatus.flagged and not (note and note.strip()):
         raise WorkflowError("approving a flagged claim needs a note explaining the override")
     claim.status = ClaimStatus.approved
@@ -149,8 +151,8 @@ def release(session: Session, claim: Claim, role: str, event: Event) -> list:
     if claim.status != ClaimStatus.approved:
         raise WorkflowError(f"claim {claim.id} is {claim.status.value}; only approved claims can be released")
     amount = claim.usd_cents
-    if amount is None:
-        raise WorkflowError("claim has no USD amount")
+    if amount is None or amount <= 0:
+        raise WorkflowError("claim needs a positive USD amount before release")
     if amount > budget_remaining(session, event):
         raise WorkflowError("release would exceed the event budget")
     exp = ledger.expense_account(claim.category.value)

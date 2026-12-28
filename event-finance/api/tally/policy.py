@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from .money import UnsupportedCurrency, fmt_usd, to_usd_cents
 from .receipt_images import PHASH_MATCH_BITS, hamming
 
-RULE_VERSION = "2026.10-v1"
+RULE_VERSION = "2026.10-v2"
 
 # Origins outside the US get the international flight cap.
 INTERNATIONAL_ORIGINS = {"YVR", "YYZ", "MEX", "LHR", "BLR"}
@@ -108,6 +108,15 @@ def evaluate(
         checks.append(CheckResult("currency", True, f"{fmt_usd(usd)}{rate_note}"))
     except UnsupportedCurrency:
         checks.append(CheckResult("currency", False, f"{c.currency} is not a supported currency"))
+        return PolicyRun(usd_cents=None, checks=checks)
+
+    # A reimbursement must represent at least one payable USD cent. Keep the
+    # original receipt fields for staff to correct, but never count invalid
+    # totals in the budget or fare comparison.
+    if usd <= 0:
+        checks.append(CheckResult(
+            "amount", False, "Receipt total must be positive and convert to at least one USD cent"
+        ))
         return PolicyRun(usd_cents=None, checks=checks)
 
     # 2. Category cap
