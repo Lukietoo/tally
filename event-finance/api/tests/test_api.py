@@ -160,3 +160,26 @@ def test_upload_without_credentials_is_a_clear_503(client):
         main.app.dependency_overrides.clear()
     assert r.status_code == 503
     assert "ant auth login" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("total", [0, -100])
+def test_nonpayable_upload_requires_correction(client, total):
+    main.app.dependency_overrides[main.get_extractor] = lambda: fake_extractor(total=total)
+    try:
+        body = upload(client, jpeg_bytes(seed=3)).json()
+        assert body["status"] == "flagged"
+        assert "amount" in body["failed_checks"]
+        assert body["usd_cents"] is None
+        cid = body["id"]
+        decision = client.post(f"/claims/{cid}/approve", json={"note": "Override"}, headers={"X-Role": "organizer"})
+        assert decision.status_code == 409
+        assert "positive" in decision.json()["detail"]
+        assert not client.get("/ledger/entries", params={"claim_id": cid}).json()
+
+        fixed = client.patch(f"/claims/{cid}", json={"amount_minor": 4185}, headers={"X-Role": "organizer"})
+        assert fixed.status_code == 200
+        assert fixed.json()["status"] == "ready"
+        assert client.post(f"/claims/{cid}/approve", json={}, headers={"X-Role": "organizer"}).status_code == 200
+        assert client.post(f"/claims/{cid}/release", headers={"X-Role": "controller"}).status_code == 200
+    finally:
+        main.app.dependency_overrides.clear()

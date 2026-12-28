@@ -88,3 +88,10 @@ def test_same_fields_same_image_fails_both():
     seen, hashes = {}, {}
     evaluate(claim(claim_id=1, phash="0" * 64), W, seen, hashes)
     assert failed(evaluate(claim(claim_id=2, phash="0" * 64), W, seen, hashes)) == {"duplicate", "duplicate_image"}
+
+
+def test_nonpayable_totals_are_flagged():
+    for amount, currency in [(0, "USD"), (-100, "USD"), (1, "INR")]:
+        run = evaluate(claim(amount_minor=amount, currency=currency), W, {})
+        assert run.usd_cents is None
+        assert failed(run) == {"amount"}

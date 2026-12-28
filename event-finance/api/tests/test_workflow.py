@@ -108,3 +108,16 @@ def test_full_pipeline_catches_every_planted_problem(seeded):
     # Typed-field matching catches 2 duplicates; the image catches the 3 with edited totals too.
     assert sb["caught_by_check"]["duplicate"] == 2
     assert sb["caught_by_check"]["duplicate_image"] == 5
+
+
+@pytest.mark.parametrize("amount", [None, 0, -100])
+def test_release_refuses_legacy_nonpayable_approval(seeded, amount):
+    s, ev = seeded
+    c = first(s, ClaimStatus.ready)
+    services.approve(s, c, "organizer")
+    c.usd_cents = amount
+    before = services.budget_remaining(s, ev)
+    with pytest.raises(services.WorkflowError, match="positive"):
+        services.release(s, c, "controller", ev)
+    assert c.status == ClaimStatus.approved
+    assert services.budget_remaining(s, ev) == before
