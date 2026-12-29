@@ -96,12 +96,15 @@ export function ClaimReview({ id }: { id: number }) {
         </Section>
 
         <Fields
-          key={`${c.vendor}|${c.receipt_date}|${c.amount_minor}|${c.currency}|${c.category}`}
+          key={`${c.id}|${editing}|${c.vendor}|${c.receipt_date}|${c.amount_minor}|${c.currency}|${c.category}`}
           claim={c}
           editing={editing}
           canEdit={role !== "attendee" && EDITABLE.has(c.status)}
           onEdit={() => setEditing(true)}
-          onCancel={() => setEditing(false)}
+          onCancel={() => {
+            setEditError(null);
+            setEditing(false);
+          }}
           onSave={save}
           busy={busy}
           error={editError}
