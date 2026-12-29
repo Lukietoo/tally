@@ -13,6 +13,7 @@ const GROUPS: { label: string; has: (c: Claim) => boolean }[] = [
   { label: "Fare too high", has: (c) => c.failed_checks.includes("fare_anomaly") || c.failed_checks.includes("cap") },
   { label: "Sent before", has: (c) => c.failed_checks.some((k) => k.startsWith("duplicate")) },
   { label: "Wrong dates", has: (c) => c.failed_checks.includes("window") },
+  { label: "Receipt needs confirmation", has: (c) => c.failed_checks.includes("receipt_review") },
   { label: "Other", has: () => true },
 ];
 

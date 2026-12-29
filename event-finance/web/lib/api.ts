@@ -189,6 +189,7 @@ export const CHECK_LABELS: Record<string, string> = {
   duplicate: "Duplicate details",
   duplicate_image: "Duplicate photo",
   fare_anomaly: "Fare for the route",
+  receipt_review: "Receipt needs confirmation",
 };
 
 export const CATEGORY_LABELS: Record<Category, string> = {
