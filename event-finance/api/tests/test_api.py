@@ -126,12 +126,19 @@ def test_low_confidence_then_human_fix(client):
     try:
         body = upload(client, jpeg_bytes(seed=2)).json()
         assert "total_minor" in body["receipt"]["review"]
+        assert body["status"] == "flagged" and "receipt_review" in body["failed_checks"]
         cid = body["id"]
+        flagged = client.get("/claims", params={"status": "flagged", "limit": 500}).json()
+        assert cid in [row["id"] for row in flagged]
+        assert client.post(f"/claims/{cid}/approve", json={}, headers={"X-Role": "organizer"}).status_code == 409
+        assert not client.get("/ledger/entries", params={"claim_id": cid}).json()
         assert client.patch(f"/claims/{cid}", json={"amount_minor": 4000}, headers={"X-Role": "attendee"}).status_code == 403
         fixed = client.patch(
             f"/claims/{cid}", json={"amount_minor": 4000, "note": "read $40.00 on the paper"}, headers={"X-Role": "organizer"}
         ).json()
         assert fixed["amount_minor"] == 4000 and "total_minor" not in fixed["receipt"]["review"]
+        assert fixed["status"] == "ready" and "receipt_review" not in fixed["failed_checks"]
+        assert client.post(f"/claims/{cid}/approve", json={}, headers={"X-Role": "organizer"}).status_code == 200
     finally:
         main.app.dependency_overrides.clear()
 
@@ -181,5 +188,33 @@ def test_nonpayable_upload_requires_correction(client, total):
         assert fixed.json()["status"] == "ready"
         assert client.post(f"/claims/{cid}/approve", json={}, headers={"X-Role": "organizer"}).status_code == 200
         assert client.post(f"/claims/{cid}/release", headers={"X-Role": "controller"}).status_code == 200
+    finally:
+        main.app.dependency_overrides.clear()
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unresolved_review_override_is_recorded(client, legacy):
+    main.app.dependency_overrides[main.get_extractor] = lambda: fake_extractor(conf=0.5, vendor="Fictional transit")
+    try:
+        body = upload(client, jpeg_bytes(seed=5)).json()
+        cid = body["id"]
+        if legacy:
+            from tally.models import Claim, ClaimStatus
+
+            with main.SessionLocal.begin() as session:
+                claim = session.get(Claim, cid)
+                claim.status = ClaimStatus.ready
+                claim.checks[:] = [k for k in claim.checks if k.kind != "receipt_review"]
+        assert client.post(
+            f"/claims/{cid}/approve", json={}, headers={"X-Role": "organizer"},
+        ).status_code == 409
+        r = client.post(
+            f"/claims/{cid}/approve", json={"note": "Verified total against the paper receipt"},
+            headers={"X-Role": "organizer"},
+        )
+        assert r.status_code == 200
+        result = r.json()
+        assert result["decision_note"] == "Verified total against the paper receipt"
+        assert "receipt_review" in result["failed_checks"]
+        assert "total_minor" in result["receipt"]["review"]
     finally:
         main.app.dependency_overrides.clear()

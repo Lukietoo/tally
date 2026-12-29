@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import statistics
 
 from sqlalchemy import select
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 from . import ledger
 from .anomaly import FareObs, fare_checks
 from .models import Category, Check, Claim, ClaimStatus, Event
-from .policy import ClaimInput, EventWindow, cap_for, evaluate, fingerprint
+from .policy import CheckResult, ClaimInput, EventWindow, cap_for, evaluate, fingerprint
 from .receipt_images import PHASH_MATCH_BITS, hamming
 
 ROLES = {"attendee", "organizer", "controller"}
@@ -42,6 +43,19 @@ def to_input(c: Claim) -> ClaimInput:
     )
 
 
+def receipt_review_check(claim: Claim) -> CheckResult | None:
+    """Turn unresolved model-reading warnings into a review-queue finding."""
+    receipt = claim.receipt
+    if not receipt or not receipt.confidence_json:
+        return None
+    review = json.loads(receipt.confidence_json).get("review", {})
+    if not review:
+        return None
+    labels = {"receipt_date": "date", "total_minor": "total"}
+    fields = ", ".join(labels.get(k, k.replace("_", " ")) for k in sorted(review))
+    return CheckResult("receipt_review", False, f"Receipt needs human confirmation: {fields}")
+
+
 def run_checks(session: Session, event: Event) -> dict[str, int]:
     """Re-run policy and anomaly checks on every undecided claim, oldest submission first.
 
@@ -69,6 +83,9 @@ def run_checks(session: Session, event: Event) -> dict[str, int]:
         results = list(runs[c.id].checks)
         if c.id in fare_results:
             results.append(fare_results[c.id])
+        review = receipt_review_check(c)
+        if review:
+            results.append(review)
         c.checks.clear()
         c.checks.extend(
             Check(kind=r.kind, passed=r.passed, reason=r.reason, rule_version=r.rule_version) for r in results
@@ -119,8 +136,14 @@ def approve(session: Session, claim: Claim, role: str, note: str | None = None) 
         raise WorkflowError(f"claim {claim.id} is {claim.status.value}, not reviewable")
     if claim.usd_cents is None or claim.usd_cents <= 0:
         raise WorkflowError("claim needs a positive USD amount; correct the receipt total or currency before approving")
-    if claim.status == ClaimStatus.flagged and not (note and note.strip()):
+    review = receipt_review_check(claim)
+    # A legacy ready claim may predate this check. Its unresolved extraction
+    # warnings still require a human note rather than a silent approval.
+    if (claim.status == ClaimStatus.flagged or review) and not (note and note.strip()):
         raise WorkflowError("approving a flagged claim needs a note explaining the override")
+    if review and not any(k.kind == review.kind for k in claim.checks):
+        claim.checks.append(Check(kind=review.kind, passed=False, reason=review.reason,
+                                  rule_version=review.rule_version))
     claim.status = ClaimStatus.approved
     claim.decided_by = role
     claim.decision_note = note
