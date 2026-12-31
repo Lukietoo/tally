@@ -34,6 +34,9 @@ def validate(lines: list[Line]) -> None:
     if len(lines) < 2:
         raise UnbalancedEntry("an entry needs at least two lines")
     for ln in lines:
+        # bool is an int subclass, but True must never post a one-cent line.
+        if type(ln.debit_cents) is not int or type(ln.credit_cents) is not int:
+            raise UnbalancedEntry("amounts must be integer cents")
         if ln.debit_cents < 0 or ln.credit_cents < 0:
             raise UnbalancedEntry("amounts must be non-negative")
         if (ln.debit_cents == 0) == (ln.credit_cents == 0):

@@ -59,3 +59,17 @@ def test_ledger_always_balances(postings):
             lines.append(ledger.Line(cr_acct, credit_cents=sum(debits)))
             ledger.post(s, "p", lines, "prop")
         assert ledger.is_balanced(s)
+
+
+@pytest.mark.parametrize("value", [True, 1.5, 2.0, float("inf"), "100", None])
+def test_rejects_non_integer_cents_before_posting(session, value):
+    lines = [ledger.Line("a", debit_cents=value), ledger.Line("b", credit_cents=value)]
+    with pytest.raises(ledger.UnbalancedEntry, match="integer cents"):
+        ledger.post(session, "invalid cents", lines, "test")
+    assert ledger.balances(session) == {}
+
+
+def test_rejects_boolean_zero_on_credit_side():
+    lines = [ledger.Line("a", 100, False), ledger.Line("b", credit_cents=100)]
+    with pytest.raises(ledger.UnbalancedEntry, match="integer cents"):
+        ledger.validate(lines)
