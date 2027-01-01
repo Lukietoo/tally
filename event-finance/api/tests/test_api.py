@@ -218,3 +218,25 @@ def test_unresolved_review_override_is_recorded(client, legacy):
         assert "total_minor" in result["receipt"]["review"]
     finally:
         main.app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("body", [
+    {"vendor": None}, {"amount_minor": None}, {"currency": None},
+    {"receipt_date": None}, {"category": None}, {"vendor": "United", "amount_minor": None},
+])
+def test_edit_rejects_clearing_a_required_field(client, body):
+    flagged = client.get("/claims", params={"status": "flagged", "limit": 1}).json()[0]
+    r = client.patch(f"/claims/{flagged['id']}", json=body, headers={"X-Role": "organizer"})
+    assert r.status_code == 422
+    after = client.get(f"/claims/{flagged['id']}").json()
+    assert {k: after[k] for k in ("vendor", "amount_minor", "currency")} == \
+        {k: flagged[k] for k in ("vendor", "amount_minor", "currency")}
+
+
+@pytest.mark.parametrize("currency,status", [("cad", 200), ("US DOLLARS", 422), ("U$", 422)])
+def test_edit_checks_currency_code_shape(client, currency, status):
+    flagged = client.get("/claims", params={"status": "flagged", "limit": 1}).json()[0]
+    r = client.patch(f"/claims/{flagged['id']}", json={"currency": currency}, headers={"X-Role": "organizer"})
+    assert r.status_code == status
+    if status == 200:
+        assert r.json()["currency"] == "CAD"

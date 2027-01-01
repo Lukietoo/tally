@@ -15,7 +15,7 @@ import anthropic
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -120,7 +120,7 @@ class FieldEdit(BaseModel):
     vendor: str | None = None
     receipt_date: date | None = None
     amount_minor: int | None = None
-    currency: str | None = None
+    currency: str | None = Field(None, pattern=r"^[A-Za-z]{3}$")  # ISO 4217 code
     category: Category | None = None
     note: str | None = None
 
@@ -381,6 +381,9 @@ def edit_claim(claim_id: int, body: FieldEdit, db: Db, role: Role):
     if c.status not in (ClaimStatus.submitted, ClaimStatus.ready, ClaimStatus.flagged):
         raise HTTPException(409, f"claim is {c.status.value}; decided claims can't be edited")
     changes = body.model_dump(exclude_unset=True, exclude={"note"})
+    cleared = sorted(k for k, v in changes.items() if v is None)
+    if cleared:  # every claim field is required; a null used to fail the flush with a 500
+        raise HTTPException(422, f"can't clear {', '.join(cleared)}; send a value or leave the field out")
     for k, v in changes.items():
         setattr(c, k, v.upper() if k == "currency" and v else v)
     if c.receipt and c.receipt.confidence_json and changes:
