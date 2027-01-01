@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import statistics
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from . import ledger
@@ -178,6 +178,18 @@ def release(session: Session, claim: Claim, role: str, event: Event) -> list:
         raise WorkflowError("claim needs a positive USD amount before release")
     if amount > budget_remaining(session, event):
         raise WorkflowError("release would exceed the event budget")
+    # Move approved -> released in one conditional UPDATE before posting, so two
+    # requests releasing the same claim can't both pass the status check above
+    # on a stale read and pay it twice. The loser matches no row and stops here;
+    # its transaction rolls back.
+    won = session.execute(
+        update(Claim)
+        .where(Claim.id == claim.id, Claim.status == ClaimStatus.approved)
+        .values(status=ClaimStatus.released)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if won != 1:
+        raise WorkflowError(f"claim {claim.id} was already released or changed by another request")
     exp = ledger.expense_account(claim.category.value)
     accrue = ledger.post(
         session,
